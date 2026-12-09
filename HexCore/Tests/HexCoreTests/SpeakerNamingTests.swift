@@ -217,6 +217,47 @@ struct SpeakerNamingTests {
 		#expect(Voiceprint.cosine(hrushi.embedding, Vectors.axis(1)) < 0.7)
 		#expect(registry.speaker(id)?.voiceprintID == "person-hrushi")
 		#expect(registry.label(id) == "Hrushi")
+		// For the rest of the session the speaker is matched by Hrushi's voice, not Eli's stored one: a voice
+		// 0.6 from Eli's that was matched to her before (0.36 from Hrushi's) is no longer labelled Hrushi.
+		#expect(Voiceprint.cosine(registry.speaker(id)?.embedding ?? [], voice) > 0.999)
+		#expect(registry.assign(Self.atScore(0.6, near: 1, other: 6), seconds: 5) != id)
+		#expect(registry.assign(voice, seconds: 5) == id)
+	}
+
+	@Test
+	func aCorrectionMadeWhileAChunkIsTranscribedSurvivesTheChunk() throws {
+		let store = VoiceprintStoreTests.temporaryStore()
+		defer { try? FileManager.default.removeItem(at: store.directory) }
+		let eli = Self.sampled("person-eli", "Eli", axis: 1, source: "old/2")
+		try store.save(eli)
+		let voice = Self.atScore(0.6, near: 1, other: 5)
+		var (current, id) = Self.recognised(eli, voice: voice)
+		var chunk = current
+		try SpeakerNaming.apply(name: "Hrushi", to: id, remember: true, sessionID: "s9", registry: &current, store: store)
+		chunk.adoptNames(from: current)
+		#expect(chunk.label(id) == "Hrushi")
+		#expect(chunk.speaker(id)?.embedding == current.speaker(id)?.embedding)
+		#expect(chunk.speaker(id)?.embedding != Vectors.axis(1))
+	}
+
+	@Test
+	func namingAMatchedPersonMeTakesTheSessionOutOfTheirVoice() throws {
+		let store = VoiceprintStoreTests.temporaryStore()
+		defer { try? FileManager.default.removeItem(at: store.directory) }
+		var alice = Self.sampled("person-alice", "Alice", axis: 1, source: "old/2")
+		alice.samples?.append(.init(source: "s4/\(SpeakerRegistry.rememberedIDBase)", embedding: Vectors.axis(5), seconds: 30, addedAt: Date()))
+		alice.recomputeFromSamples()
+		try store.save(alice)
+		let voice = Self.atScore(0.6, near: 1, other: 5)
+		var registry = SpeakerRegistry(voiceprints: [Vectors.voiceprint(), alice])
+		let id = registry.assign(voice, seconds: 20)
+		#expect(registry.label(id) == "Alice")
+		try SpeakerNaming.apply(name: "Me", to: id, remember: true, sessionID: "s4", registry: &registry, store: store)
+		let kept = try #require(store.load("person-alice"))
+		#expect(kept.name == "Alice")
+		#expect(kept.samples?.map(\.source) == ["old/2"])
+		#expect(registry.consolidated().label(id) == "You")
+		#expect(Voiceprint.cosine(registry.speaker(id)?.embedding ?? [], voice) > 0.999)
 	}
 
 	@Test

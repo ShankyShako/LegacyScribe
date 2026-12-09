@@ -82,7 +82,10 @@ public enum SpeakerNaming {
 	/// - A speaker recognised as stored person P, renamed to a near-identical name: P is renamed.
 	/// - Renamed to a clearly different name, the match was wrong (a correction): P keeps its name and loses
 	///   this speaker's sample (P is deleted if that was its only one); the session voice becomes a sample of the
-	///   person with the new name, and the speaker links to that person. P's stored voice is never copied.
+	///   person with the new name, and the speaker links to that person. P's stored voice is never copied, and
+///   for the rest of the session the speaker is matched by its session voice, not P's.
+/// - Named "Me" or "You": shown as the user; a stored person it was matched to loses this speaker's sample
+///   and stops claiming its turns, as in a correction.
 	///
 	/// Voiceprints are written before the caller saves the registry.
 	public static func apply(
@@ -101,11 +104,25 @@ public enum SpeakerNaming {
 		}
 		// "Me" or "You": the user. Shown as "You" (merged into the user's voiceprint speaker when the session
 		// has one, `SpeakerRegistry.consolidated`); no voice is saved, the user's own is learned from dictations.
+		let linked = speaker.voiceprintID.flatMap(store.load).flatMap { $0.isUser ? nil : $0 }
+		/// The match to `linked` was wrong: it loses this speaker's sample (deleted if that was its only one),
+		/// and the speaker is matched by its session voice from now on.
+		func releaseLinked() throws {
+			guard let linked else { return }
+			if let trimmed = linked.removingSample(source: "\(sessionID)/\(speaker.id)") {
+				if trimmed.samples?.isEmpty == true {
+					try store.delete(linked.id)
+				} else {
+					try store.save(trimmed)
+				}
+			}
+			registry.useSessionVoice(speaker.id)
+		}
 		if SpeakerRegistry.isSelfName(name) {
+			try releaseLinked()
 			registry.rename(speaker.id, to: "You", voiceprintID: nil)
 			return
 		}
-		let linked = speaker.voiceprintID.flatMap(store.load).flatMap { $0.isUser ? nil : $0 }
 		// A remembered voice that was forgotten since: the speaker no longer has a saved voice (a speaker
 		// recognised by voice in this session keeps its link, it was recognised).
 		var voiceprintID = linked?.id ?? (speaker.fixed ? speaker.voiceprintID : nil)
@@ -147,13 +164,7 @@ public enum SpeakerNaming {
 				}
 			} else {
 				// A correction: P (`linked`) stays what it was, minus this speaker's sample.
-				if let trimmed = linked.removingSample(source: "\(sessionID)/\(speaker.id)") {
-					if trimmed.samples?.isEmpty == true {
-						try store.delete(linked.id)
-					} else {
-						try store.save(trimmed)
-					}
-				}
+				try releaseLinked()
 				voiceprintID = try sample.map { try save($0, as: name, excluding: linked.id) }
 			}
 		} else if remember, let sample {

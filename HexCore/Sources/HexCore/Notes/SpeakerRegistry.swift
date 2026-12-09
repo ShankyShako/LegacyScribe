@@ -184,13 +184,26 @@ public struct SpeakerRegistry: Codable, Equatable, Sendable {
 		return true
 	}
 
-	/// Takes names and voiceprint links from `current` for the speakers both know. A chunk's registry is
-	/// copied before its turns are transcribed; a speaker named meanwhile must keep the name.
+	/// A fixed speaker whose stored voice was the wrong match (corrected to another name, or to the user) is
+	/// matched from now on by the voice heard in this session, so the stored person's voice stops claiming
+	/// turns for the rest of the session. Does nothing for an unfixed speaker or one with no voice heard yet.
+	public mutating func useSessionVoice(_ id: Int) {
+		guard let index = speakers.firstIndex(where: { $0.id == id }), speakers[index].fixed,
+		      let heard = speakers[index].heard, !heard.isEmpty else { return }
+		speakers[index].embedding = heard
+	}
+
+	/// Takes names, voiceprint links and fixed speakers' centroids from `current` for the speakers both know.
+	/// A chunk's registry is copied before its turns are transcribed; a speaker named meanwhile must keep the
+	/// name, and a correction's `useSessionVoice` (the only thing that moves a fixed centroid) must survive.
 	public mutating func adoptNames(from current: SpeakerRegistry) {
 		for index in speakers.indices {
 			guard let speaker = current.speaker(speakers[index].id) else { continue }
 			speakers[index].name = speaker.name
 			speakers[index].voiceprintID = speaker.voiceprintID
+			if speakers[index].fixed, speaker.fixed, speaker.id == speakers[index].id {
+				speakers[index].embedding = speaker.embedding
+			}
 		}
 	}
 
