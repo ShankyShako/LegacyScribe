@@ -13,5 +13,5 @@ public enum NotesWriterChoice: Equatable, Sendable {
 	}
 
 	public static let blockedMessage =
-		"Private mode is on, so notes can't go to Ollama. Download the on-device model in Notes settings, or turn private mode off, then press Retry."
+		"Private mode lets LegacyScribe open no connections, not even to Ollama on this Mac. To write these notes on this Mac, download the on-device model in Notes settings and press Retry. To use Ollama instead, turn Private mode off and press Retry."
 }
