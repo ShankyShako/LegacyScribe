@@ -41,8 +41,16 @@ if $publish; then
 	git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "No tag $tag; run $0 $version first" >&2; exit 1; }
 	[[ -f "$stage/$zip" && -f "$stage/appcast.xml" ]] || { echo "Nothing staged in $stage" >&2; exit 1; }
 	git push origin HEAD "$tag"
-	notes_args=(--notes "")
-	[[ -f "$notes" ]] && notes_args=(--notes-file "$notes")
+	# The disk image's SHA-256 goes at the end of the release notes so downloads can be checked.
+	notes_file="$(mktemp -t release-notes)"
+	trap 'rm -f "$notes_file"' EXIT
+	[[ -f "$notes" ]] && cat "$notes" > "$notes_file"
+	if [[ -f "$stage/$dmg" ]]; then
+		sha=$(shasum -a 256 "$stage/$dmg" | awk '{print $1}')
+		echo "$dmg SHA-256: $sha"
+		printf '\n\nSHA-256 of %s:\n\n`%s`\n' "$dmg" "$sha" >> "$notes_file"
+	fi
+	notes_args=(--notes-file "$notes_file")
 	# Created as a draft first, so "latest" never points at a release without its appcast.
 	assets=("$stage/$zip" "$stage/appcast.xml")
 	[[ -f "$stage/$dmg" ]] && assets+=("$stage/$dmg")
@@ -117,6 +125,7 @@ grep -q 'sparkle-signatures:' "$stage/appcast.xml" || { echo "The appcast itself
 
 # After generate_appcast, which would otherwise list the disk image as a second update.
 tools/dmg/make-dmg.sh "$app" "$stage/$dmg"
+echo "$dmg SHA-256: $(shasum -a 256 "$stage/$dmg" | awk '{print $1}')"
 
 trap - ERR
 git add "$pbxproj"

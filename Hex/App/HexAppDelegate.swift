@@ -26,6 +26,8 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 			return
 		}
 
+		offerMoveToApplications()
+
 		// Private mode follows the setting wherever it's changed (menu bar, Settings, the settings file).
 		privateModeObservation = $hexSettings.publisher
 			.map(\.privateMode)
@@ -202,5 +204,83 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 			}
 			RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
 		}
+	}
+
+	// MARK: - Move to Applications
+
+	/// A copy run from the disk image loses its permissions and can't update itself, so offer to move it.
+	private func offerMoveToApplications() {
+		#if !DEBUG
+		let source = Bundle.main.bundleURL
+		let readOnly = (try? source.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly ?? false
+		guard shouldOfferMove(bundlePath: source.path, volumeIsReadOnly: readOnly) else { return }
+		NSApp.activate(ignoringOtherApps: true)
+		let alert = NSAlert()
+		alert.messageText = "Move LegacyScribe to Applications?"
+		alert.informativeText = "LegacyScribe is running from the disk image. Move it to your Applications folder so it keeps its permissions and can update itself."
+		alert.addButton(withTitle: "Move to Applications")
+		alert.addButton(withTitle: "Not Now")
+		guard alert.runModal() == .alertFirstButtonReturn else { return }
+		let fm = FileManager.default
+		let destination = URL(fileURLWithPath: "/Applications/LegacyScribe.app")
+		// Copied under a temporary name first: the installed copy is trashed only once the new
+		// one is complete, so a failed copy never leaves Applications without the app.
+		let staging = URL(fileURLWithPath: "/Applications/.LegacyScribe-moving.app")
+		do {
+			try? fm.removeItem(at: staging)
+			try fm.copyItem(at: source, to: staging)
+			// The user already chose to open this copy, so the one in Applications shouldn't be
+			// stopped by Gatekeeper again (what LetsMove does too).
+			Self.removeQuarantine(at: staging)
+			Self.quitOtherInstances(at: destination)
+			if fm.fileExists(atPath: destination.path) {
+				try fm.trashItem(at: destination, resultingItemURL: nil)
+			}
+			try fm.moveItem(at: staging, to: destination)
+			let config = NSWorkspace.OpenConfiguration()
+			config.createsNewApplicationInstance = true
+			NSWorkspace.shared.openApplication(at: destination, configuration: config) { _, error in
+				DispatchQueue.main.async {
+					if let error {
+						Self.showMoveError(error)
+					} else {
+						NSApp.terminate(nil)
+					}
+				}
+			}
+		} catch {
+			try? fm.removeItem(at: staging)
+			Self.showMoveError(error)
+		}
+		#endif
+	}
+
+	private static func removeQuarantine(at url: URL) {
+		let process = Process()
+		process.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+		process.arguments = ["-dr", "com.apple.quarantine", url.path]
+		try? process.run()
+		process.waitUntilExit()
+	}
+
+	/// Quits a copy already running from Applications (same bundle ID, another process), waiting
+	/// up to 5 s, so it isn't trashed from under itself and doesn't run beside the new one.
+	private static func quitOtherInstances(at destination: URL) {
+		guard let bundleID = Bundle.main.bundleIdentifier else { return }
+		let ownPID = ProcessInfo.processInfo.processIdentifier
+		let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+			.filter { $0.processIdentifier != ownPID && $0.bundleURL?.standardizedFileURL == destination.standardizedFileURL }
+		guard !others.isEmpty else { return }
+		others.forEach { $0.terminate() }
+		let deadline = Date().addingTimeInterval(5)
+		while others.contains(where: { !$0.isTerminated }) && Date() < deadline {
+			RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+		}
+	}
+
+	private static func showMoveError(_ error: Error) {
+		let alert = NSAlert(error: error)
+		alert.messageText = "LegacyScribe couldn't move itself to Applications"
+		alert.runModal()
 	}
 }
