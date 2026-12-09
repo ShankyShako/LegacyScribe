@@ -55,13 +55,23 @@ public enum SpeakerNaming {
 	}
 
 	/// Whether `new` is the same name as `old` written differently ("Dr. Lee" -> "Dr. Priya Lee", "Hrushi" ->
-	/// "Hrushi K."): case-insensitively they share a whole word (titles like "Dr." don't count) or are at most
-	/// two edits apart. Anything else is a different person.
+	/// "Hrushi K.", "Priya" -> "Priyaa"): case-insensitively, one name's words all appear in the other (titles
+	/// like "Dr." don't count), or the names are a typo apart: at most two edits, or for a name of five letters
+	/// or fewer at most one edit with the same first letter. A shared surname alone ("John Smith" -> "Jane
+	/// Smith") or a short name with another first letter ("Eli" -> "Ali") is a different person.
 	public static func isSameName(_ old: String?, _ new: String) -> Bool {
 		guard let old else { return true }
 		let a = old.lowercased(), b = new.lowercased()
-		if a == b || editDistance(Array(a), Array(b)) <= 2 { return true }
-		return !words(old).isDisjoint(with: words(new))
+		if a == b { return true }
+		let edits = editDistance(Array(a), Array(b))
+		if min(a.count, b.count) <= 5 {
+			if edits <= 1, a.first == b.first { return true }
+		} else if edits <= 2 {
+			return true
+		}
+		let oldWords = words(old), newWords = words(new)
+		guard !oldWords.isEmpty, !newWords.isEmpty else { return false }
+		return oldWords.isSubset(of: newWords) || newWords.isSubset(of: oldWords)
 	}
 
 	/// Names `speakerID` in `registry`. `sessionID` makes a saved voice sample unique to this session's speaker

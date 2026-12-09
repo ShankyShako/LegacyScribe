@@ -257,6 +257,14 @@ struct SpeakerNamingTests {
 		#expect(SpeakerNaming.isSameName("Priya", "Priyaa"))
 		#expect(!SpeakerNaming.isSameName("Eli", "Hrushi"))
 		#expect(!SpeakerNaming.isSameName("Dr. Lee", "Dr. Smith"))
+		#expect(SpeakerNaming.isSameName("Hrushi", "Hrushi K."))
+		#expect(SpeakerNaming.isSameName("Jon", "John"))
+		#expect(SpeakerNaming.isSameName("Jonathan Smith", "Jonathon Smith"))
+		// Corrections: short names a letter apart, and a shared surname alone.
+		#expect(!SpeakerNaming.isSameName("Eli", "Ali"))
+		#expect(!SpeakerNaming.isSameName("Sam", "Dan"))
+		#expect(!SpeakerNaming.isSameName("John Smith", "Jane Smith"))
+		#expect(!SpeakerNaming.isSameName("Priya Lee", "Ming Lee"))
 
 		let store = VoiceprintStoreTests.temporaryStore()
 		defer { try? FileManager.default.removeItem(at: store.directory) }
