@@ -15,8 +15,12 @@ public struct SpeakerRegistry: Codable, Equatable, Sendable {
 		/// Speech assigned to the speaker in this session.
 		public var seconds: Double
 		public var turns: Int
+		/// A fixed speaker's own voice in this session: the seconds-weighted running mean of the turns it was
+		/// given, where they had an embedding. `embedding` is the stored voice and never moves. Nil for
+		/// others (their `embedding` is the session voice) and in files written before this existed.
+		public var heard: [Float]?
 
-		public init(id: Int, name: String?, voiceprintID: String?, fixed: Bool, embedding: [Float], seconds: Double, turns: Int) {
+		public init(id: Int, name: String?, voiceprintID: String?, fixed: Bool, embedding: [Float], seconds: Double, turns: Int, heard: [Float]? = nil) {
 			self.id = id
 			self.name = name
 			self.voiceprintID = voiceprintID
@@ -24,6 +28,12 @@ public struct SpeakerRegistry: Codable, Equatable, Sendable {
 			self.embedding = embedding
 			self.seconds = seconds
 			self.turns = turns
+			self.heard = heard
+		}
+
+		/// This speaker's voice in the session: `heard` for a fixed speaker, else `embedding`. Empty when unknown.
+		public var sessionVoice: [Float] {
+			fixed ? (heard ?? []) : embedding
 		}
 	}
 
@@ -55,7 +65,11 @@ public struct SpeakerRegistry: Codable, Equatable, Sendable {
 
 	/// One fixed speaker per voiceprint (pass the user's first): the user's is 1 ("You"), other people's
 	/// are numbered from `rememberedIDBase` in the given order and labelled with their names.
-	public init(voiceprints: [Voiceprint] = []) {
+	///
+	/// With `micIsUser` and no user voiceprint, speaker 1 is still "You", with no embedding: on a session whose
+	/// microphone is its own track every voice on it is the user, so no voice is needed and `assign` never
+	/// matches it.
+	public init(voiceprints: [Voiceprint] = [], micIsUser: Bool = false) {
 		var nextUserID = 1
 		var nextRememberedID = Self.rememberedIDBase
 		speakers = voiceprints.map { voiceprint in
@@ -77,21 +91,59 @@ public struct SpeakerRegistry: Codable, Equatable, Sendable {
 				turns: 0
 			)
 		}
+		if micIsUser, !voiceprints.contains(where: \.isUser) {
+			speakers.insert(
+				Speaker(id: 1, name: "You", voiceprintID: Voiceprint.userID, fixed: true, embedding: [], seconds: 0, turns: 0),
+				at: 0
+			)
+		}
+	}
+
+	/// The user's speaker (voiceprint, or the empty-embedding one a mic track gets), if the registry has one.
+	public var userSpeakerID: Int? {
+		speakers.first { $0.fixed && $0.voiceprintID == Voiceprint.userID }?.id
+	}
+
+	/// The user's speaker, adding the voiceless "You" a mic track gets when the registry has none (Mac audio added
+	/// to a mic-only session after other voices were numbered). Takes the next free number below the remembered ones.
+	@discardableResult
+	public mutating func ensureMicUser() -> Int {
+		if let id = userSpeakerID { return id }
+		let id = (speakers.map(\.id).filter { $0 < Self.rememberedIDBase }.max() ?? 0) + 1
+		speakers.append(Speaker(id: id, name: "You", voiceprintID: Voiceprint.userID, fixed: true, embedding: [], seconds: 0, turns: 0))
+		return id
+	}
+
+	/// Counts a turn the caller attributed itself (the microphone track's speech) to a known speaker.
+	public mutating func addSpeech(to id: Int, seconds: Double, embedding: [Float]? = nil) {
+		guard let index = speakers.firstIndex(where: { $0.id == id }) else { return }
+		if speakers[index].fixed, let embedding, !embedding.isEmpty {
+			speakers[index].hear(Voiceprint.normalized(embedding), seconds: seconds)
+		}
+		speakers[index].seconds += seconds
+		speakers[index].turns += 1
 	}
 
 	/// The speaker of a turn with this embedding; adds a speaker when no one is close enough, unless the turn
 	/// has under `minNewSpeakerSeconds` of speech. Such a turn goes to the closest unnamed speaker (at least
 	/// `shortTurnFloor`), else to `neighbour` (the speaker of the turn before it), without moving anyone's
 	/// centroid; only with neither does it open a speaker.
-	public mutating func assign(_ embedding: [Float], seconds: Double, neighbour: Int? = nil) -> Int {
+	///
+	/// With `allowUser` false the user's voiceprint speaker is not a candidate (the Mac's audio track: whatever
+	/// it carries is not the user, however alike).
+	public mutating func assign(_ embedding: [Float], seconds: Double, neighbour: Int? = nil, allowUser: Bool = true) -> Int {
 		let vector = Voiceprint.normalized(embedding)
 		func best(fixed: Bool) -> (index: Int, score: Float)? {
 			speakers.indices
-				.filter { speakers[$0].fixed == fixed }
+				.filter {
+					speakers[$0].fixed == fixed && !speakers[$0].embedding.isEmpty
+						&& (allowUser || !(speakers[$0].fixed && speakers[$0].voiceprintID == Voiceprint.userID))
+				}
 				.map { ($0, Voiceprint.cosine(vector, speakers[$0].embedding)) }
 				.max { $0.1 < $1.1 }
 		}
 		if let match = best(fixed: true), match.score >= Self.matchThreshold {
+			speakers[match.index].hear(vector, seconds: seconds)
 			speakers[match.index].seconds += seconds
 			speakers[match.index].turns += 1
 			return speakers[match.index].id
@@ -244,5 +296,16 @@ public struct SpeakerRegistry: Codable, Equatable, Sendable {
 		guard speakerCount > 1 else { return nil }
 		let registry = self
 		return { registry.speaker($0) == nil ? nil : registry.label($0) }
+	}
+}
+
+extension SpeakerRegistry.Speaker {
+	/// Folds a turn into `heard`, weighted by the speech already counted.
+	mutating func hear(_ vector: [Float], seconds: Double) {
+		if let current = heard, current.count == vector.count {
+			heard = Voiceprint.normalizedMean([current, vector], weights: [max(self.seconds, 1e-3), max(seconds, 1e-3)])
+		} else {
+			heard = vector
+		}
 	}
 }

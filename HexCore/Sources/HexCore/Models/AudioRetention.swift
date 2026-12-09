@@ -41,4 +41,14 @@ public enum AudioRetention {
 			.filter { $0.modified < cutoff && !referenced.contains($0.url.standardizedFileURL.path) }
 			.map(\.url)
 	}
+
+	/// Kept Notes audio (`Notes/<id>/kept-audio/`) lives this long after the session started, whatever
+	/// `audioRetentionDays` says.
+	public static let keptNotesAudioDays = 30
+
+	/// Sessions whose `kept-audio/` is due for deletion, by when the session started.
+	public static func keptNotesAudioExpired<ID>(_ sessions: [(id: ID, startedAt: Date)], now: Date) -> [ID] {
+		guard let cutoff = cutoff(days: keptNotesAudioDays, now: now) else { return [] }
+		return sessions.filter { $0.startedAt < cutoff }.map(\.id)
+	}
 }

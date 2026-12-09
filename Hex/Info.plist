@@ -30,6 +30,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>LegacyScribe records what your Mac plays only during a Notes session you start with Mac audio on, so the other side of a call can be in your notes.</string>
 	<key>NSInputMonitoringUsageDescription</key>
 	<string>LegacyScribe needs Input Monitoring permission so your global hotkey works in every app.</string>
 	<key>SUEnableAutomaticChecks</key>

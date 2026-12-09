@@ -13,8 +13,17 @@ enum DictationNotice: Equatable {
   case recordingIn(RewriteMode)
   /// Recording with Private mode on: nothing will leave the Mac.
   case recordingPrivate(RewriteMode)
-  /// A notes session is recording; the pill counts up from its start.
-  case notesRecording(since: Date)
+  /// A notes session is recording; the pill counts up from its start. `macAudio`: the Mac's audio is recorded too.
+  case notesRecording(since: Date, macAudio: Bool)
+  /// The mic heard nothing while the Mac plays: one button adds the Mac's audio (⌃⌥A does the same).
+  case macAudioSuggested
+  /// The Mac track is being added (the first Mac samples can be a few seconds late).
+  case macAudioStarting
+  /// The Mac track is on.
+  case macAudioOn
+  case macAudioOff
+  /// Microphone + Mac audio on speakers: the mic would hear the Mac, so only Mac audio is recorded.
+  case macOnlyOnSpeakers
   /// Five minutes before a notes session's 2-hour cap.
   case notesEnding
   /// The session stopped; its transcript and notes are finished in the background.
@@ -45,6 +54,7 @@ enum DictationNotice: Equatable {
     case let .modeChanged(mode), let .recordingIn(mode): mode.systemImage
     case .recordingPrivate: "lock.fill"
     case .notesRecording: RewriteMode.notes.systemImage
+    case .macAudioSuggested, .macAudioStarting, .macAudioOn, .macAudioOff, .macOnlyOnSpeakers: "speaker.wave.2.fill"
     case .notesEnding: "clock"
     case .notesSaved: "checkmark.circle.fill"
     case .notesStoppedSilent: "waveform.slash"
@@ -65,7 +75,12 @@ enum DictationNotice: Equatable {
     case let .recordingPrivate(mode): mode == .clean ? "Private" : "Private · \(mode.displayName)"
     case .rewriteFellBack: "Rewrite failed: pasted as recognized"
     case .dictationKept: "Transcription failed: kept in History"
-    case .notesRecording: "Notes"
+    case let .notesRecording(_, macAudio): macAudio ? "Notes · Mac audio" : "Notes"
+    case .macAudioSuggested: "Nothing on the mic"
+    case .macAudioStarting: "Adding Mac audio…"
+    case .macAudioOn: "Recording Mac audio too"
+    case .macAudioOff: "Mac audio off"
+    case .macOnlyOnSpeakers: "On speakers, your microphone also hears the Mac, so only Mac audio is recorded."
     case .notesEnding: "Notes stop in 5 min"
     case .notesSaved: "Saved: writing notes"
     case .notesStoppedSilent: "No speech for \(Int(NotesSilenceWatch.limit / 60)) min: notes stopped"
@@ -84,19 +99,22 @@ enum DictationNotice: Equatable {
   var detail: String? {
     switch self {
     case let .modeChanged(mode): mode.shortcutDescription
-    case .rewriteFellBack, .dictationKept, .recordingIn, .recordingPrivate, .notesRecording, .notesEnding, .notesSaved, .notesStoppedSilent, .notesProblem, .notesDictating, .notesDiscarded, .superOn, .superFailed, .superHint, .cancelled, .undoSaved, .undoCopied: nil
+    case .rewriteFellBack, .dictationKept, .recordingIn, .recordingPrivate, .notesRecording, .macAudioSuggested, .macAudioStarting, .macAudioOn, .macAudioOff, .macOnlyOnSpeakers, .notesEnding, .notesSaved, .notesStoppedSilent, .notesProblem, .notesDictating, .notesDiscarded, .superOn, .superFailed, .superHint, .cancelled, .undoSaved, .undoCopied: nil
     }
   }
 
+  /// The notices that carry a button: the window must take clicks over them.
+  var hasButton: Bool { self == .cancelled || self == .macAudioSuggested }
+
   /// Counts up after the title.
   var timerStart: Date? {
-    if case let .notesRecording(since) = self { since } else { nil }
+    if case let .notesRecording(since, _) = self { since } else { nil }
   }
 
   var tint: Color {
     switch self {
     case .rewriteFellBack, .dictationKept, .notesProblem, .superFailed: .orange
-    case .modeChanged, .recordingIn, .recordingPrivate, .notesRecording, .notesEnding, .notesSaved, .notesStoppedSilent, .notesDictating, .notesDiscarded, .superOn, .superHint, .cancelled, .undoSaved, .undoCopied: .white
+    case .modeChanged, .recordingIn, .recordingPrivate, .notesRecording, .macAudioSuggested, .macAudioStarting, .macAudioOn, .macAudioOff, .macOnlyOnSpeakers, .notesEnding, .notesSaved, .notesStoppedSilent, .notesDictating, .notesDiscarded, .superOn, .superHint, .cancelled, .undoSaved, .undoCopied: .white
     }
   }
 
@@ -104,10 +122,12 @@ enum DictationNotice: Equatable {
   var holdDuration: Duration? {
     switch self {
     case .modeChanged: .milliseconds(1100)
-    case .rewriteFellBack, .notesSaved, .notesDiscarded, .superHint: .milliseconds(2600)
-    case .dictationKept, .notesEnding, .notesStoppedSilent, .notesProblem, .superFailed, .undoSaved, .undoCopied: .seconds(4)
+    case .rewriteFellBack, .notesSaved, .notesDiscarded, .superHint, .macAudioOff: .milliseconds(2600)
+    case .macAudioOn: .seconds(5)
+    case .macAudioSuggested: .seconds(8)
+    case .dictationKept, .notesEnding, .notesStoppedSilent, .notesProblem, .superFailed, .undoSaved, .undoCopied, .macOnlyOnSpeakers: .seconds(4)
     // Undo stays until the offer ends (`HexSettings.cancelUndoSeconds`).
-    case .recordingIn, .recordingPrivate, .notesRecording, .notesDictating, .superOn, .cancelled: nil
+    case .recordingIn, .recordingPrivate, .notesRecording, .macAudioStarting, .notesDictating, .superOn, .cancelled: nil
     }
   }
 }
@@ -119,6 +139,8 @@ struct DictationNoticeView: View {
   var notice: DictationNotice
   /// The Undo button's action, for `.cancelled`.
   var onUndo: (() -> Void)?
+  /// The "Add Mac audio" button's action, for `.macAudioSuggested`.
+  var onAddMacAudio: (() -> Void)?
 
   var body: some View {
     HStack(spacing: 6) {
@@ -151,13 +173,31 @@ struct DictationNoticeView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Undo: bring back the cancelled dictation")
       }
+      if notice == .macAudioSuggested, let onAddMacAudio {
+        Button(action: onAddMacAudio) {
+          HStack(spacing: 6) {
+            Text("Add Mac audio")
+              .font(.system(size: 12, weight: .semibold))
+              .foregroundStyle(.black)
+            Text("⌃⌥A")
+              .font(.system(size: 11, weight: .regular))
+              .foregroundStyle(.black.opacity(0.5))
+          }
+          .padding(.horizontal, 9)
+          .padding(.vertical, 3)
+          .background(Capsule().fill(Color.white))
+          .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Add Mac audio to this notes session (Control Option A)")
+      }
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 5)
     .background(Capsule().fill(Color.black.opacity(0.8)))
     .overlay(Capsule().strokeBorder(notice.tint.opacity(notice.tint == .white ? 0.12 : 0.5), lineWidth: 1))
     .fixedSize()
-    .accessibilityElement(children: notice == .cancelled ? .contain : .combine)
+    .accessibilityElement(children: notice.hasButton ? .contain : .combine)
   }
 
   static let entrance = Animation.timingCurve(0.23, 1, 0.32, 1, duration: 0.18)
@@ -175,7 +215,9 @@ struct DictationNoticeView: View {
     DictationNoticeView(notice: .modeChanged(.prompt))
     DictationNoticeView(notice: .recordingIn(.raw))
     DictationNoticeView(notice: .rewriteFellBack)
-    DictationNoticeView(notice: .notesRecording(since: .now.addingTimeInterval(-754)))
+    DictationNoticeView(notice: .notesRecording(since: .now.addingTimeInterval(-754), macAudio: false))
+    DictationNoticeView(notice: .macAudioSuggested, onAddMacAudio: {})
+    DictationNoticeView(notice: .macAudioOn)
     DictationNoticeView(notice: .notesProblem("Notes needs Cohere Transcribe: download it in Settings > Models"))
   }
   .padding(40)

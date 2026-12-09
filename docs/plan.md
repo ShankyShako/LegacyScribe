@@ -306,6 +306,15 @@ The spike also has to establish the minimum hours of pairs needed and confirm th
 - It swaps in the adapter only if WER improves by more than a set margin.
 - Every promotion is recorded as a versioned model entry in Store, with rollback.
 
+**Notes: Mac audio (proposed 2026-11-08, for the main app; not built).** Notes can record what the Mac plays as well as the microphone, so on headphones a call is captured cleanly.
+- Capture: a Core Audio process tap (`CATapDescription`, in the macOS 26 SDK; no virtual driver), kept as a track separate from the microphone, cut into the same chunks and merged by time. A new "Record" choice: Microphone / Microphone + Mac audio / Mac audio only. Mock-up first.
+- Speaker labels: with headphones the microphone track is the user, so "You" needs no voiceprint match; the diarizer runs only on the Mac-audio track.
+- On speakers the microphone hears the Mac's audio and words would be transcribed twice: the first version records Mac audio only, or warns.
+- **Suggesting it (the user, 2026-11-08):** when a session started on the microphone hears a long silence, the pill suggests the shortcut that adds Mac audio. Proposed: about 30 s of no speech at the start of a session, about 2 min later on; a switch from speakers to headphones (Core Audio default-output listener) restarts the short wait. Only when the Mac is actually playing audio, so a quiet room isn't nagged. Fires once per quiet stretch. Comes before `NotesSilenceWatch`'s 10-minute stop.
+- **Activating it (decided 2026-11-08):** the pill carries a clickable "Add Mac audio" button (the pointer-over click handling Undo uses) and names the shortcut, ⌃⌥A, active only during a Notes session. The user left the choice open and wants it on main now.
+- **Mock-ups picked (2026-11-08, `<data root>/bench/mac-audio/mockups/out/`):** suggestion pill 1B ("Nothing on the mic", an "Add Mac audio" button with ⌃⌥A inside it), then the 1C confirmation ("Recording Mac audio too"); Record choice 2A (a menu row in Settings > Notes), with the speakers warning under it.
+- To confirm in a small test first: the permission prompt and usage string, track alignment, and transcript + speaker labels against today's microphone-only result on 2 min of a video plus the user's voice.
+
 **Notes mode (planned 2026-10-09, built 2026-10-10).** Ramble hands-free for up to 2 h, then get a list of notes. Cohere transcribes during the session and a local model writes the notes afterwards. Two goals rank above everything else: **no data is lost**, and **memory stays flat** however long the session runs.
 
 *Why the dictation path can't be reused.* It writes one 32-bit WAV to the system temp folder (`RecordingClient.makeCaptureRecordingURL`) and transcribes it in one call after key-up (`CohereClient.transcribe`). It also deletes the audio when transcription fails (`TranscriptionFeature.handleTranscriptionError`), and Esc discards the recording.

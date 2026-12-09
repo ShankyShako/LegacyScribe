@@ -128,6 +128,9 @@ struct TranscriptionFeature {
     case notesWarn
     case notesCaptureFailed(String)
     case notesSilent
+    /// ⌃⌥A or the pill's button: the Mac's audio joins the running session, or leaves it.
+    case notesToggleMacAudio
+    case macAudio(MacAudioEvent)
 
     /// A `legacyscribe://` URL (`HexAppDelegate.application(_:open:)`).
     case urlAction(URLAction)
@@ -339,6 +342,12 @@ struct TranscriptionFeature {
         let stop = handleNotesStop(&state)
         state.showNotice(.notesStoppedSilent)
         return stop
+
+      case .notesToggleMacAudio:
+        return handleToggleMacAudio(&state)
+
+      case let .macAudio(event):
+        return handleMacAudio(&state, event)
 
       case let .urlAction(action):
         return handleURLAction(&state, action)
@@ -573,6 +582,14 @@ private extension TranscriptionFeature {
         // Notes mode (docs/hotkey-semantics.md): while a session records, any clean press stops it. Otherwise
         // a quick clean tap starts one, and every other press is an ordinary dictation: the processor gets
         // the same events, so a hold records from key-down.
+        // ⌃⌥A while a session records: Mac audio on or off. Swallowed so the app in front doesn't type an "å".
+        if case let .keyboard(keyEvent) = inputEvent, isNotesRecording, keyEvent.key == .a,
+           keyEvent.modifiers.matchesExactly([.control, .option])
+        {
+          Task { await send(.notesToggleMacAudio) }
+          return true
+        }
+
         if case let .keyboard(keyEvent) = inputEvent, isNotesRecording || hexSettings.rewriteMode == .notes {
           let wasHeld = notesTaps.isHeld
           if !wasHeld { notesPressBeganIdle = hotKeyProcessor.state == .idle }
@@ -676,16 +693,23 @@ private extension TranscriptionFeature {
 
   /// Capture problems, and a session nobody is talking in, reported while a notes session records.
   func startNotesEventsEffect() -> Effect<Action> {
-    .run { send in
-      for await event in notes.events() {
-        switch event {
-        case let .captureFailed(message): await send(.notesCaptureFailed(message))
-        case .silenceLimitReached: await send(.notesSilent)
-        case .discardedSilent: await send(.notesDiscardedSilent)
-        case .changed: break
+    .merge(
+      .run { send in
+        for await event in notes.events() {
+          switch event {
+          case let .captureFailed(message): await send(.notesCaptureFailed(message))
+          case .silenceLimitReached: await send(.notesSilent)
+          case .discardedSilent: await send(.notesDiscardedSilent)
+          case .changed: break
+          }
+        }
+      },
+      .run { send in
+        for await event in notes.macAudioEvents() {
+          await send(.macAudio(event))
         }
       }
-    }
+    )
   }
 
   func warmUpRecorderEffect() -> Effect<Action> {
@@ -708,7 +732,7 @@ private extension TranscriptionFeature {
 
 private extension TranscriptionFeature {
   func handleNotesStart(_ state: inout State) -> Effect<Action> {
-    state.notesRecording = NotesRecording(startedAt: now)
+    state.notesRecording = NotesRecording(startedAt: now, source: state.hexSettings.notesRecordSource)
     state.$isNotesRecording.withLock { $0 = true }
     state.caption = nil
     transcriptionFeatureLogger.notice("Notes session requested")
@@ -739,6 +763,77 @@ private extension TranscriptionFeature {
       }
       .cancellable(id: CancelID.notesTimer, cancelInFlight: true)
     )
+  }
+
+  /// ⌃⌥A and the pill's button. Either use ends the suggestions for the session (the engine's `dismiss()`).
+  func handleToggleMacAudio(_ state: inout State) -> Effect<Action> {
+    guard let session = state.notesRecording, session.id != nil else { return .none }
+    state.notesRecording?.suggestionsDismissed = true
+    switch session.source {
+    case .macOnly:
+      // There is no mic to fall back to; the Mac track stays.
+      return .none
+    case .microphoneAndMac:
+      state.notesRecording?.source = .microphone
+      state.notesRecording?.addingMac = false
+      state.showNotice(.macAudioOff)
+      return .run { [notes] _ in await notes.setMacAudio(false) }
+    case .microphone:
+      state.notesRecording?.source = .microphoneAndMac
+      state.notesRecording?.addingMac = true
+      state.showNotice(.macAudioStarting)
+      return .run { [notes] _ in await notes.setMacAudio(true) }
+    }
+  }
+
+  func handleMacAudio(_ state: inout State, _ event: MacAudioEvent) -> Effect<Action> {
+    guard let session = state.notesRecording else { return .none }
+    switch event {
+    case .suggested:
+      guard !session.source.hasMac, !session.suggestionsDismissed else { return .none }
+      state.showNotice(.macAudioSuggested)
+      return .none
+    case let .state(macState):
+      switch macState {
+      case .starting:
+        return .none
+      case .off:
+        // The tap couldn't start: don't leave "Adding Mac audio…" up.
+        guard session.addingMac else { return .none }
+        state.notesRecording?.addingMac = false
+        state.notesRecording?.source = .microphone
+        state.showNotice(.macAudioOff)
+        return .none
+      case let .on(kind):
+        state.notesRecording?.output = kind
+        let adding = session.addingMac
+        state.notesRecording?.addingMac = false
+        if session.source.effective(output: kind) != session.source {
+          state.showNotice(.macOnlyOnSpeakers)
+        } else if adding {
+          state.showNotice(.macAudioOn)
+        }
+        return .none
+      case let .outputChanged(kind):
+        state.notesRecording?.output = kind
+        // Only a switch to speakers has words; moving to headphones brings the mic back without a notice.
+        if session.source.effective(output: session.output) == session.source,
+           session.source.effective(output: kind) != session.source
+        {
+          state.showNotice(.macOnlyOnSpeakers)
+        }
+        return .none
+      case .blocked:
+        state.notesRecording?.addingMac = false
+        state.showNotice(.notesProblem(
+          "Mac audio seems blocked: allow LegacyScribe under Privacy & Security > Screen & System Audio Recording"
+        ))
+        guard session.source == .microphoneAndMac else { return .none }
+        // The session carries on on the mic alone.
+        state.notesRecording?.source = .microphone
+        return .run { [notes] _ in await notes.setMacAudio(false) }
+      }
+    }
   }
 
   /// Stops capture and keeps the session; its transcript and notes are finished in the background. A
@@ -778,6 +873,14 @@ struct NotesRecording: Equatable {
   /// Nil until capture is running.
   var id: String?
   var startedAt: Date
+  /// What the session records: the Settings choice at the start, changed by ⌃⌥A and the pill.
+  var source: NotesRecordSource = .microphone
+  /// The default output device, once the Mac track reports it.
+  var output: OutputKind = .unknown
+  /// The user asked for the Mac track and its first samples haven't arrived: its notice is "Adding Mac audio…".
+  var addingMac = false
+  /// The pill or ⌃⌥A was used: no more "Nothing on the mic" this session.
+  var suggestionsDismissed = false
   /// A stop that came while the session was still starting.
   var stopRequested = false
 }
@@ -1840,7 +1943,7 @@ struct TranscriptionView: View {
   private var visibleNotice: DictationNotice? {
     if let notice { return notice }
     if store.superActive { return .superOn }
-    if let notes = store.notesRecording { return .notesRecording(since: notes.startedAt) }
+    if let notes = store.notesRecording { return .notesRecording(since: notes.startedAt, macAudio: notes.source.hasMac) }
     // Undo waits out a new dictation and comes back after it.
     if store.cancelled != nil, !store.isRecording, !store.isProcessing { return .cancelled }
     guard store.isRecording else { return nil }
@@ -1866,10 +1969,14 @@ struct TranscriptionView: View {
           ModeCyclerBarView(highlight: cyclerHighlight)
             .transition(DictationNoticeView.transition(reduceMotion: reduceMotion))
         } else if let visibleNotice {
-          DictationNoticeView(notice: visibleNotice, onUndo: { store.send(.undoCancel) })
+          DictationNoticeView(
+            notice: visibleNotice,
+            onUndo: { store.send(.undoCancel) },
+            onAddMacAudio: { store.send(.notesToggleMacAudio) }
+          )
             .background {
-              // The window is click-through except over the Undo pill.
-              if visibleNotice == .cancelled {
+              // The window is click-through except over a pill with a button (Undo, Add Mac audio).
+              if visibleNotice.hasButton {
                 GeometryReader { proxy in
                   Color.clear
                     .onAppear { InvisibleWindow.shared?.clickableRect = proxy.frame(in: .global) }

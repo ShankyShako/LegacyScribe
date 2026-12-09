@@ -13,7 +13,10 @@ A killed session passes when, after the resume, its transcript holds exactly the
 at the kill (transcribed or pending), once each, with the reference text, nothing is left in pending/, and
 notes.md exists. Audio still in memory at the kill (under 30 s) is lost by design.
 
-Usage: tools/notes-crashtest.py FEED_10MIN.wav [--long FEED_2H.wav] [--app PATH] [--only CASE,...]
+With --mac MAC.wav every session also gets that file as the Mac-audio track (16 kHz mono, fed in step with the
+feed), so each chunk is a .wav + .mac.wav pair; a kill must leave no duplicate chunk and no orphan .mac.wav.
+
+Usage: tools/notes-crashtest.py FEED_10MIN.wav [--long FEED_2H.wav] [--mac MAC.wav] [--app PATH] [--only CASE,...]
                                 [--voiceprints DIR]  (a Voiceprints folder to copy into each root, so "You" is labelled)
 Build first: xcodebuild -scheme Hex -configuration Debug ... build
 """
@@ -31,6 +34,7 @@ import time
 
 DATA = os.path.expanduser("~/Library/Application Support/LegacyScribe")
 VOICEPRINTS = None
+MAC = None
 DEFAULT_APP = glob.glob(os.path.expanduser(
     "~/Library/Developer/Xcode/DerivedData/Hex-*/Build/Products/Debug/LegacyScribe Debug.app/Contents/MacOS/LegacyScribe Debug"))
 
@@ -79,6 +83,10 @@ class Run:
             raise SystemExit("harness failed (%d): %s" % (self.process.returncode, self.log_path))
 
 
+def record_args(feed, speed):
+    return ["record", feed, "--speed", str(speed)] + (["--mac", MAC] if MAC else [])
+
+
 def scratch_root(name):
     root = tempfile.mkdtemp(prefix="lsnotes-%s-" % name)
     os.symlink(os.path.join(DATA, "Models"), os.path.join(root, "Models"))
@@ -112,7 +120,7 @@ def chunks_on_disk(folder):
                 done |= {json.loads(line)["chunk"] for line in f if line.strip()}
         except (ValueError, KeyError):
             pass  # a torn file is what the loader skips too
-    pending = {int(os.path.basename(p)[:-4]) for p in glob.glob(os.path.join(folder, "pending", "*.wav"))}
+    pending = {int(os.path.basename(p).split(".")[0]) for p in glob.glob(os.path.join(folder, "pending", "*.wav"))}
     return done | pending
 
 
@@ -145,7 +153,7 @@ def check_finished(folder, expected_chunks, reference, label):
 
 def run_reference(app, feed, speed):
     root = scratch_root("reference")
-    run = Run(app, root, ["record", feed, "--speed", str(speed)])
+    run = Run(app, root, record_args(feed, speed))
     run.finish(timeout=1800)
     folder = session_folder(root)
     reference = {line["chunk"]: line.get("text", "") for line in transcript_lines(folder)}
@@ -155,7 +163,7 @@ def run_reference(app, feed, speed):
 
 def kill_case(app, feed, reference, label, speed, when, settle=0.0):
     root = scratch_root(label)
-    run = Run(app, root, ["record", feed, "--speed", str(speed)])
+    run = Run(app, root, record_args(feed, speed))
     if not run.wait_for(when, timeout=1800):
         run.kill()
         print("%-22s SKIP  the stage to kill in never came" % label)
@@ -182,7 +190,7 @@ def kill_case(app, feed, reference, label, speed, when, settle=0.0):
 def reset_case(app, feed, reference, speed):
     once, twice = 4, 9
     root = scratch_root("reset")
-    run = Run(app, root, ["record", feed, "--speed", str(speed)], env={"LEGACYSCRIBE_NOTES_FAIL": "%dx1,%dx2" % (once, twice)})
+    run = Run(app, root, record_args(feed, speed), env={"LEGACYSCRIBE_NOTES_FAIL": "%dx1,%dx2" % (once, twice)})
     run.finish(timeout=1800)
     folder = session_folder(root)
     lines = {line["chunk"]: line for line in transcript_lines(folder)}
@@ -193,6 +201,8 @@ def reset_case(app, feed, reference, speed):
         problems.append("chunk %d (two failures) should be a gap" % twice)
     if not os.path.exists(os.path.join(folder, "failed", "%05d.wav" % twice)):
         problems.append("failed/%05d.wav missing" % twice)
+    if MAC and not os.path.exists(os.path.join(folder, "failed", "%05d.mac.wav" % twice)):
+        problems.append("failed/%05d.mac.wav missing" % twice)
     expected = set(reference)
     if set(lines) != expected:
         problems.append("chunks differ from the reference")
@@ -204,7 +214,7 @@ def reset_case(app, feed, reference, speed):
 
 def memory_case(app, feed, label, speed):
     root = scratch_root("memory")
-    run = Run(app, root, ["record", feed, "--speed", str(speed)])
+    run = Run(app, root, record_args(feed, speed))
     run.finish(timeout=7200)
     events = [e for e in run.events() if e.get("event") == "status"]
     transcribing = [e for e in events if e["stage"] in ("recording", "transcribing")]
@@ -225,12 +235,17 @@ def main():
     parser.add_argument("feed")
     parser.add_argument("--long", help="a 2-hour feed for the memory check")
     parser.add_argument("--long-notes-feed", help="a feed long enough for 2+ note parts (kill-noting-parts; ~3,500 words)")
+    parser.add_argument("--mac", help="a 16 kHz mono WAV fed as the Mac-audio track of every session")
     parser.add_argument("--app", default=DEFAULT_APP[0] if DEFAULT_APP else None)
+    parser.add_argument("--kill-after", type=int, default=6, help="chunks transcribed before kill-recording (lower for a short feed)")
+    parser.add_argument("--kill-speed", type=int, default=20, help="feed speed for kill-recording (lower for a short feed)")
     parser.add_argument("--only", default="")
     parser.add_argument("--voiceprints", help="a Voiceprints folder (from `--notes-harness enrol`) copied into each scratch root")
     args = parser.parse_args()
     global VOICEPRINTS
     VOICEPRINTS = args.voiceprints
+    global MAC
+    MAC = args.mac
     only = set(filter(None, args.only.split(",")))
     want = lambda name: not only or name in only
     if not args.app or not os.path.exists(args.app):
@@ -239,8 +254,8 @@ def main():
     reference = run_reference(args.app, args.feed, speed=20)
     results = []
     if want("kill-recording"):
-        results.append(kill_case(args.app, args.feed, reference, "kill-recording", 20,
-                                 lambda e: e.get("stage") == "recording" and e.get("transcribed", 0) >= 6))
+        results.append(kill_case(args.app, args.feed, reference, "kill-recording", args.kill_speed,
+                                 lambda e: e.get("stage") == "recording" and e.get("transcribed", 0) >= args.kill_after))
     if want("kill-transcribing"):
         # Fed 200x faster than real time, chunks stack up and the drain after stop takes a while.
         results.append(kill_case(args.app, args.feed, reference, "kill-transcribing", 200,

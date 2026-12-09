@@ -14,6 +14,7 @@ enum AudioRetentionSweep {
 		@Shared(.sentEdits) var sentEdits: SentEditLog
 
 		compress()
+		sweepKeptNotesAudio(now: now)
 		let days = hexSettings.audioRetentionDays
 		guard days > 0 else { return }
 		let fm = FileManager.default
@@ -47,6 +48,22 @@ enum AudioRetentionSweep {
 		if !expired.isEmpty || orphanCount > 0 {
 			HexLog.history.notice("Audio retention (\(days) days): deleted \(expired.count) recordings, \(orphanCount) orphaned files; kept \(pinned.count) pinned")
 		}
+	}
+
+	/// Deletes `Notes/*/kept-audio/` of sessions that started more than 30 days ago (fixed, not `audioRetentionDays`).
+	static func sweepKeptNotesAudio(now: Date) {
+		let fm = FileManager.default
+		guard let root = try? URL.hexApplicationSupport.appending(component: "Notes", directoryHint: .isDirectory),
+		      let names = try? fm.contentsOfDirectory(atPath: root.path) else { return }
+		var sessions: [(id: URL, startedAt: Date)] = []
+		for name in names {
+			let folder = NotesSessionFolder(root.appending(component: name, directoryHint: .isDirectory))
+			guard fm.fileExists(atPath: folder.keptAudioURL.path), let session = folder.loadManifest() else { continue }
+			sessions.append((folder.keptAudioURL, session.startedAt))
+		}
+		let expired = AudioRetention.keptNotesAudioExpired(sessions, now: now)
+		for url in expired { fm.removeItemIfExists(at: url) }
+		if !expired.isEmpty { HexLog.notes.notice("Deleted kept audio of \(expired.count) Notes sessions older than \(AudioRetention.keptNotesAudioDays) days") }
 	}
 
 	/// Converts the WAV recordings of `ids` (every entry when nil) to FLAC and points their entries at the new

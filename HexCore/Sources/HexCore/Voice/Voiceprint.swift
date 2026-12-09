@@ -5,6 +5,23 @@ import Foundation
 /// only when the user asks (not by deleting coach data). Other people's voiceprints carry a name and come from
 /// naming a speaker in a notes transcript (`SpeakerNaming`); they seed later sessions the same way.
 public struct Voiceprint: Codable, Equatable, Sendable {
+	/// One recording of a voice. `source` is its unique provenance, `"<sessionID>/<speakerNumber>"`, so the same
+	/// session speaker named twice replaces its sample, and a wrong one can be removed.
+	public struct VoiceSample: Codable, Equatable, Sendable {
+		public var source: String
+		/// Unit length.
+		public var embedding: [Float]
+		public var seconds: Double
+		public var addedAt: Date
+
+		public init(source: String, embedding: [Float], seconds: Double, addedAt: Date) {
+			self.source = source
+			self.embedding = embedding
+			self.seconds = seconds
+			self.addedAt = addedAt
+		}
+	}
+
 	public var id: String
 	public var name: String?
 	public var isUser: Bool
@@ -19,6 +36,10 @@ public struct Voiceprint: Codable, Equatable, Sendable {
 	public var sourceSeconds: Double
 	/// Median cosine of the sources against the voiceprint: how consistent the enrolment was.
 	public var selfScoreMedian: Float
+	/// What the voiceprint was built from, for voices named in notes. Nil in files written before samples
+	/// existed (and for the user's, enrolled from History). When present, `embedding`, `sourceCount` and
+	/// `sourceSeconds` follow from it (`recomputeFromSamples`).
+	public var samples: [VoiceSample]?
 
 	public init(
 		id: String,
@@ -29,7 +50,8 @@ public struct Voiceprint: Codable, Equatable, Sendable {
 		enrolledAt: Date,
 		sourceCount: Int,
 		sourceSeconds: Double,
-		selfScoreMedian: Float
+		selfScoreMedian: Float,
+		samples: [VoiceSample]? = nil
 	) {
 		self.id = id
 		self.name = name
@@ -40,6 +62,7 @@ public struct Voiceprint: Codable, Equatable, Sendable {
 		self.sourceCount = sourceCount
 		self.sourceSeconds = sourceSeconds
 		self.selfScoreMedian = selfScoreMedian
+		self.samples = samples
 	}
 
 	public static let userID = "you"
@@ -74,6 +97,13 @@ public struct Voiceprint: Codable, Equatable, Sendable {
 	/// either has none), counts and seconds summed. Keeps this one's ID, name and enrolment date;
 	/// `selfScoreMedian` becomes the mean cosine of the two against the result.
 	public func merged(with other: Voiceprint) -> Voiceprint {
+		if samples != nil || other.samples != nil {
+			var result = self
+			result.samples = effectiveSamples
+			for sample in other.effectiveSamples { result.upsert(sample) }
+			result.recomputeFromSamples()
+			return result
+		}
 		let weights = sourceSeconds > 0 && other.sourceSeconds > 0 ? [sourceSeconds, other.sourceSeconds] : [1, 1]
 		var result = self
 		result.embedding = Self.normalizedMean([embedding, other.embedding], weights: weights)
@@ -81,6 +111,53 @@ public struct Voiceprint: Codable, Equatable, Sendable {
 		result.sourceSeconds = sourceSeconds + other.sourceSeconds
 		result.selfScoreMedian = (Self.cosine(embedding, result.embedding) + Self.cosine(other.embedding, result.embedding)) / 2
 		return result
+	}
+
+	/// The samples, or for a voiceprint from before samples existed its whole voice as one.
+	var effectiveSamples: [VoiceSample] {
+		samples ?? [VoiceSample(source: "legacy/\(id)", embedding: embedding, seconds: sourceSeconds, addedAt: enrolledAt)]
+	}
+
+	/// Adds `sample`, or replaces the one with the same `source`. Call `recomputeFromSamples` afterwards.
+	private mutating func upsert(_ sample: VoiceSample) {
+		var list = samples ?? []
+		if let index = list.firstIndex(where: { $0.source == sample.source }) {
+			list[index] = sample
+		} else {
+			list.append(sample)
+		}
+		samples = list
+	}
+
+	/// This voiceprint with `sample` added (a sample of the same `source` is replaced, not stacked).
+	public func adding(_ sample: VoiceSample) -> Voiceprint {
+		var result = self
+		result.samples = effectiveSamples
+		result.upsert(sample)
+		result.recomputeFromSamples()
+		return result
+	}
+
+	/// This voiceprint without the sample from `source`, nil when it had none by that source (including a
+	/// voiceprint with no samples array).
+	public func removingSample(source: String) -> Voiceprint? {
+		guard let samples, samples.contains(where: { $0.source == source }) else { return nil }
+		var result = self
+		result.samples = samples.filter { $0.source != source }
+		result.recomputeFromSamples()
+		return result
+	}
+
+	/// Sets `embedding` (the unit mean of the samples, weighted by seconds, equally when any has none),
+	/// `sourceCount`, `sourceSeconds` and `selfScoreMedian` from `samples`. Does nothing without samples.
+	public mutating func recomputeFromSamples() {
+		guard let samples, !samples.isEmpty else { return }
+		let weights = samples.allSatisfy { $0.seconds > 0 } ? samples.map(\.seconds) : samples.map { _ in 1.0 }
+		embedding = Self.normalizedMean(samples.map(\.embedding), weights: weights)
+		sourceCount = samples.count
+		sourceSeconds = samples.reduce(0) { $0 + $1.seconds }
+		let scores = samples.map { Self.cosine($0.embedding, embedding) }
+		selfScoreMedian = scores.reduce(0, +) / Float(scores.count)
 	}
 
 	/// The L2-normalized mean of the given embeddings (empty for none).

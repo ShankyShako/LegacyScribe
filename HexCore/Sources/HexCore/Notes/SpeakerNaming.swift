@@ -14,9 +14,9 @@ public enum SpeakerNamingError: Error, LocalizedError, Equatable {
 
 /// Naming a speaker in a notes transcript. The name goes into the session's `SpeakerRegistry` (so the
 /// transcript, Edit, Copy and export all use it; the transcript lines keep speaker numbers). With
-/// `remember`, the speaker's session centroid is also stored as a named voiceprint that later sessions
-/// recognise; a speaker already linked to one renames it. A voiceprint already stored under the same name
-/// takes the voice in, averaged by speech seconds, so one person stays one voiceprint.
+/// `remember`, the speaker's session voice is also stored as a sample of a named voiceprint that later sessions
+/// recognise; a speaker already linked to one renames it only for a near-identical name, else it corrects the match. A voiceprint already stored under the same name
+/// takes the voice in as another sample, so one person stays one voiceprint.
 public enum SpeakerNaming {
 	/// `NotesTranscript.edited` reads labels of up to 40 characters.
 	public static let maxNameLength = 40
@@ -36,12 +36,50 @@ public enum SpeakerNaming {
 		return trimmed.isEmpty ? nil : trimmed
 	}
 
-	/// Names `speakerID` in `registry`. Stores or updates a voiceprint when `remember` is set or the speaker
-	/// is already linked to a stored one. Voiceprints are written before the caller saves the registry.
+	private static let titles: Set<String> = ["dr", "mr", "mrs", "ms", "mx", "prof", "professor", "sir"]
+
+	private static func words(_ name: String) -> Set<String> {
+		Set(name.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { !titles.contains($0) })
+	}
+
+	private static func editDistance(_ a: [Character], _ b: [Character]) -> Int {
+		var previous = Array(0 ... b.count)
+		for (i, x) in a.enumerated() {
+			var row = [i + 1]
+			for (j, y) in b.enumerated() {
+				row.append(min(previous[j + 1] + 1, row[j] + 1, previous[j] + (x == y ? 0 : 1)))
+			}
+			previous = row
+		}
+		return previous[b.count]
+	}
+
+	/// Whether `new` is the same name as `old` written differently ("Dr. Lee" -> "Dr. Priya Lee", "Hrushi" ->
+	/// "Hrushi K."): case-insensitively they share a whole word (titles like "Dr." don't count) or are at most
+	/// two edits apart. Anything else is a different person.
+	public static func isSameName(_ old: String?, _ new: String) -> Bool {
+		guard let old else { return true }
+		let a = old.lowercased(), b = new.lowercased()
+		if a == b || editDistance(Array(a), Array(b)) <= 2 { return true }
+		return !words(old).isDisjoint(with: words(new))
+	}
+
+	/// Names `speakerID` in `registry`. `sessionID` makes a saved voice sample unique to this session's speaker
+	/// (`"<sessionID>/<speaker>"`): naming the same speaker again replaces it.
+	///
+	/// - A speaker with no stored voice, `remember` on: its session voice becomes a sample of the person
+	///   already stored under that name (case-insensitive), else of a new one.
+	/// - A speaker recognised as stored person P, renamed to a near-identical name: P is renamed.
+	/// - Renamed to a clearly different name, the match was wrong (a correction): P keeps its name and loses
+	///   this speaker's sample (P is deleted if that was its only one); the session voice becomes a sample of the
+	///   person with the new name, and the speaker links to that person. P's stored voice is never copied.
+	///
+	/// Voiceprints are written before the caller saves the registry.
 	public static func apply(
 		name rawName: String,
 		to speakerID: Int,
 		remember: Bool,
+		sessionID: String,
 		registry: inout SpeakerRegistry,
 		store: VoiceprintStore,
 		now: Date = Date(),
@@ -62,32 +100,54 @@ public enum SpeakerNaming {
 		// recognised by voice in this session keeps its link, it was recognised).
 		var voiceprintID = linked?.id ?? (speaker.fixed ? speaker.voiceprintID : nil)
 
-		if linked != nil || remember {
-			let sameName = store.all().first {
-				!$0.isUser && $0.id != linked?.id && $0.name?.caseInsensitiveCompare(name) == .orderedSame
+		let voice = Voiceprint.normalized(speaker.sessionVoice)
+		let sample = voice.isEmpty ? nil : Voiceprint.VoiceSample(
+			source: "\(sessionID)/\(speaker.id)", embedding: voice, seconds: speaker.seconds, addedAt: now
+		)
+		/// Adds the session voice to the person already called `name` (never `excluding`), else to a new one.
+		func save(_ sample: Voiceprint.VoiceSample, as name: String, excluding: String?) throws -> String {
+			let existing = store.all().first {
+				!$0.isUser && $0.id != excluding && $0.name?.caseInsensitiveCompare(name) == .orderedSame
 			}
-			let voice = linked ?? Voiceprint(
-				id: newID(),
-				name: name,
-				isUser: false,
-				embedding: Voiceprint.normalized(speaker.embedding),
-				enrolledAt: now,
-				sourceCount: 1,
-				sourceSeconds: speaker.seconds,
-				selfScoreMedian: 1
+			var person = existing ?? Voiceprint(
+				id: newID(), name: name, isUser: false, embedding: sample.embedding, enrolledAt: now,
+				sourceCount: 0, sourceSeconds: 0, selfScoreMedian: 1, samples: []
 			)
-			if var existing = sameName {
-				existing = existing.merged(with: voice)
-				existing.name = name
-				try store.save(existing)
-				if let linked { try store.delete(linked.id) }
-				voiceprintID = existing.id
-			} else {
-				var renamed = voice
+			person = person.adding(sample)
+			try store.save(person)
+			return person.id
+		}
+
+		if let linked {
+			if isSameName(linked.name, name) {
+				// A true rename. Onto another stored person's name: the two become one.
+				var renamed = linked
 				renamed.name = name
-				try store.save(renamed)
-				voiceprintID = renamed.id
+				let other = store.all().first {
+					!$0.isUser && $0.id != linked.id && $0.name?.caseInsensitiveCompare(name) == .orderedSame
+				}
+				if let other {
+					var combined = other.merged(with: renamed)
+					combined.name = name
+					try store.save(combined)
+					try store.delete(linked.id)
+					voiceprintID = combined.id
+				} else {
+					try store.save(renamed)
+				}
+			} else {
+				// A correction: P (`linked`) stays what it was, minus this speaker's sample.
+				if let trimmed = linked.removingSample(source: "\(sessionID)/\(speaker.id)") {
+					if trimmed.samples?.isEmpty == true {
+						try store.delete(linked.id)
+					} else {
+						try store.save(trimmed)
+					}
+				}
+				voiceprintID = try sample.map { try save($0, as: name, excluding: linked.id) }
 			}
+		} else if remember, let sample {
+			voiceprintID = try save(sample, as: name, excluding: nil)
 		}
 		registry.rename(speakerID, to: name, voiceprintID: voiceprintID)
 	}

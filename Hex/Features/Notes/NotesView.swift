@@ -111,19 +111,20 @@ enum NotesStatusText {
 
 	static func line(_ summary: NotesSessionSummary) -> String {
 		let length = duration(summary.approximateSeconds)
+		let mac = summary.session.recordSource?.hasMac == true ? " · Mac audio" : ""
 		switch summary.session.stage {
 		case .recording:
-			return "Recording · \(summary.words) words so far"
+			return "Recording\(mac) · \(summary.words) words so far"
 		case .transcribing:
-			return "\(length) · transcribing, \(summary.pendingChunks) left"
+			return "\(length)\(mac) · transcribing, \(summary.pendingChunks) left"
 		case .noting:
-			if summary.session.notesError != nil { return "\(length) · notes failed" }
+			if summary.session.notesError != nil { return "\(length)\(mac) · notes failed" }
 			if let progress = summary.progress, progress.partsTotal > 1 {
-				return "\(length) · writing notes, part \(min(progress.partsDone + 1, progress.partsTotal)) of \(progress.partsTotal)"
+				return "\(length)\(mac) · writing notes, part \(min(progress.partsDone + 1, progress.partsTotal)) of \(progress.partsTotal)"
 			}
-			return "\(length) · writing notes"
+			return "\(length)\(mac) · writing notes"
 		case .done:
-			return "\(length) · \(summary.words) words"
+			return "\(length)\(mac) · \(summary.words) words"
 		}
 	}
 

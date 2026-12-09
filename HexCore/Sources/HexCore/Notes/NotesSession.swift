@@ -24,6 +24,11 @@ public struct NotesSession: Codable, Equatable, Sendable, Identifiable {
 	public var notesModel: String?
 	/// The `NotesTrims.version` `notes.md` was written from; nil (written before trimming) reads as 0.
 	public var notesTrimsVersion: Int?
+	/// What the session records; nil (written before Mac audio) reads as `.microphone`. Written at the start and
+	/// whenever the Mac track is added or removed.
+	public var recordSource: NotesRecordSource?
+	/// The user asked to keep this session's audio chunks in `kept-audio/`; nil reads as false.
+	public var keepAudio: Bool?
 
 	/// The notes are written and the trims have changed since: "Write notes again" is offered.
 	public func notesStale(trimsVersion: Int) -> Bool {
@@ -64,6 +69,8 @@ public struct NotesSessionFolder: Sendable {
 
 	public var manifestURL: URL { url.appending(component: "session.json") }
 	public var pendingURL: URL { url.appending(component: "pending", directoryHint: .isDirectory) }
+	/// Chunks of a `keepAudio` session are moved here, not deleted, once their transcript line is committed.
+	public var keptAudioURL: URL { url.appending(component: "kept-audio", directoryHint: .isDirectory) }
 	public var failedURL: URL { url.appending(component: "failed", directoryHint: .isDirectory) }
 	public var partsURL: URL { url.appending(component: "notes", directoryHint: .isDirectory) }
 	public var notesURL: URL { url.appending(component: "notes.md") }
@@ -87,9 +94,23 @@ public struct NotesSessionFolder: Sendable {
 		String(format: "%05d.wav", index)
 	}
 
+	/// The Mac-audio track of a chunk, beside the microphone's file.
+	public static func macChunkName(_ index: Int) -> String {
+		String(format: "%05d.mac.wav", index)
+	}
+
+	public func pendingMacChunkURL(_ index: Int) -> URL {
+		pendingURL.appending(component: Self.macChunkName(index))
+	}
+
+	public func failedMacChunkURL(_ index: Int) -> URL {
+		failedURL.appending(component: Self.macChunkName(index))
+	}
+
 	/// Index from a chunk file name (`00042.wav` → 42); nil for anything else, such as a `.partial` file.
 	public static func chunkIndex(fromName name: String) -> Int? {
 		guard name.hasSuffix(".wav") else { return nil }
+		if name.hasSuffix(".mac.wav") { return Int(name.dropLast(8)) }
 		return Int(name.dropLast(4))
 	}
 
@@ -157,7 +178,7 @@ public struct NotesSessionFolder: Sendable {
 
 	static func indices(in directory: URL, parse: (String) -> Int?) -> [Int] {
 		let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-		return names.compactMap(parse).sorted()
+		return Set(names.compactMap(parse)).sorted()
 	}
 
 	static let encoder: JSONEncoder = {

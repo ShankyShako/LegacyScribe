@@ -123,6 +123,11 @@ public struct HexSettings: Codable, Equatable, Sendable {
 	/// Notes sessions split each chunk by speaker and label the transcript when more than one voice was heard
 	/// (`SpeakerRegistry`). Without the diarizer model the transcript is unlabelled, as before.
 	public var notesSpeakerLabels: Bool
+	/// What new Notes sessions record (a session can add or drop the Mac track on its own).
+	public var notesRecordSource: NotesRecordSource
+	/// One-shot: the next Notes session keeps its audio chunks in `kept-audio/` (for testing speaker grouping).
+	/// Cleared when that session starts.
+	public var notesKeepNextSessionAudio: Bool
 	/// Dictation recordings older than this many days are deleted (the text stays); 0 keeps them forever.
 	public var audioRetentionDays: Int
 	/// No network at all (`NetworkPolicy`): only the on-device model rewrites, no update checks or downloads.
@@ -206,6 +211,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		voiceIsolationEnabled: Bool = false,
 		voiceIsolationInNotes: Bool = false,
 		notesSpeakerLabels: Bool = true,
+		notesRecordSource: NotesRecordSource = .microphone,
+		notesKeepNextSessionAudio: Bool = false,
 		audioRetentionDays: Int = AudioRetention.defaultDays,
 		privateMode: Bool = false,
 		cancelUndoSeconds: Int = 30,
@@ -268,6 +275,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		self.voiceIsolationEnabled = voiceIsolationEnabled
 		self.voiceIsolationInNotes = voiceIsolationInNotes
 		self.notesSpeakerLabels = notesSpeakerLabels
+		self.notesRecordSource = notesRecordSource
+		self.notesKeepNextSessionAudio = notesKeepNextSessionAudio
 		self.audioRetentionDays = audioRetentionDays
 		self.privateMode = privateMode
 		self.cancelUndoSeconds = cancelUndoSeconds
@@ -355,6 +364,8 @@ private enum HexSettingKey: String, CodingKey, CaseIterable {
 	case voiceIsolationEnabled
 	case voiceIsolationInNotes
 	case notesSpeakerLabels
+	case notesRecordSource
+	case notesKeepNextSessionAudio
 	case audioRetentionDays
 	case privateMode
 	case cancelUndoSeconds
@@ -541,6 +552,8 @@ private enum HexSettingsSchema {
 		SettingsField(.voiceIsolationEnabled, keyPath: \.voiceIsolationEnabled, default: defaults.voiceIsolationEnabled).eraseToAny(),
 		SettingsField(.voiceIsolationInNotes, keyPath: \.voiceIsolationInNotes, default: defaults.voiceIsolationInNotes).eraseToAny(),
 		SettingsField(.notesSpeakerLabels, keyPath: \.notesSpeakerLabels, default: defaults.notesSpeakerLabels).eraseToAny(),
+		SettingsField(.notesRecordSource, keyPath: \.notesRecordSource, default: defaults.notesRecordSource).eraseToAny(),
+		SettingsField(.notesKeepNextSessionAudio, keyPath: \.notesKeepNextSessionAudio, default: defaults.notesKeepNextSessionAudio).eraseToAny(),
 		SettingsField(.audioRetentionDays, keyPath: \.audioRetentionDays, default: defaults.audioRetentionDays).eraseToAny(),
 		SettingsField(.privateMode, keyPath: \.privateMode, default: defaults.privateMode).eraseToAny(),
 		SettingsField(.cancelUndoSeconds, keyPath: \.cancelUndoSeconds, default: defaults.cancelUndoSeconds).eraseToAny(),

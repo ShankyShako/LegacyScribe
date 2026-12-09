@@ -3,10 +3,25 @@ import CoreAudio
 import Foundation
 import HexCore
 
+/// What the Mac-audio track is doing, reported to the engine (and from there to the pill).
+enum MacAudioState: Equatable, Sendable {
+	case starting
+	case on(OutputKind)
+	case off
+	/// The tap runs but delivers only zeros while another app plays: the permission is probably missing.
+	case blocked
+	/// The default output changed during a session.
+	case outputChanged(OutputKind)
+}
+
 /// Microphone capture for a notes session, separate from dictation's `RecordingClient`. Audio is converted
 /// to 16 kHz mono, cut by `NotesChunker`, and each chunk lands in `pending/` as a 16-bit WAV: written as
 /// `<index>.wav.partial`, synced, then renamed, so the transcribe loop never sees half a chunk.
 /// At most ~30 s of audio is ever held in memory.
+///
+/// With a Mac-audio source (`NotesRecordSource.hasMac`) the Mac's output is a second track in the same chunk
+/// (`NotesTwoTrackChunker`, files `<index>.mac.wav` and `<index>.wav`). A mic-only session never touches that
+/// path: it keeps the plain `NotesChunker` until the Mac track is added.
 final class NotesCaptureController: @unchecked Sendable {
 	private let folder: NotesSessionFolder
 	private let deviceUID: String?
@@ -14,6 +29,8 @@ final class NotesCaptureController: @unchecked Sendable {
 	private let onChunk: @Sendable (Int) -> Void
 	private let onMeter: @Sendable (Meter) -> Void
 	private let onFailure: @Sendable (String) -> Void
+	private let onMacState: @Sendable (MacAudioState) -> Void
+	private let useMacTap: Bool
 	private let logger = HexLog.notes
 	private let targetFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
 
@@ -30,6 +47,18 @@ final class NotesCaptureController: @unchecked Sendable {
 	private var unwritten: [(index: Int, samples: [Float])] = []
 	private var stopped = false
 
+	// Two-track state, all on `queue`. `twoTrack` is nil for a session that never had Mac audio.
+	private var source: NotesRecordSource
+	private var twoTrack: NotesTwoTrackChunker?
+	private var unwrittenPairs: [NotesChunkPair] = []
+	/// The session's sample axis starts at this host time; each track's first buffer is placed by its own.
+	private var sessionHost: UInt64 = 0
+	private var micPosition = 0
+	private var macPosition = 0
+	private var micNeedsSync = true
+	private var tap: MacAudioTap?
+	private var lastOutput: OutputKind = .unknown
+
 	init(
 		folder: NotesSessionFolder,
 		firstIndex: Int = 0,
@@ -37,7 +66,10 @@ final class NotesCaptureController: @unchecked Sendable {
 		voiceIsolation: Bool = false,
 		onChunk: @escaping @Sendable (Int) -> Void,
 		onMeter: @escaping @Sendable (Meter) -> Void,
-		onFailure: @escaping @Sendable (String) -> Void
+		onFailure: @escaping @Sendable (String) -> Void,
+		source: NotesRecordSource = .microphone,
+		useMacTap: Bool = true,
+		onMacState: @escaping @Sendable (MacAudioState) -> Void = { _ in }
 	) {
 		self.folder = folder
 		self.nextIndex = firstIndex
@@ -46,10 +78,52 @@ final class NotesCaptureController: @unchecked Sendable {
 		self.onChunk = onChunk
 		self.onMeter = onMeter
 		self.onFailure = onFailure
+		self.source = source
+		self.useMacTap = useMacTap
+		self.onMacState = onMacState
+		if source.hasMac {
+			twoTrack = NotesTwoTrackChunker(primary: source.hasMic ? .mic : .mac)
+			sessionHost = mach_absolute_time()
+		}
 	}
 
-	func start() throws {
-		try queue.sync { try armEngine(reason: "start") }
+	/// `microphone: false` (the Debug harness feeds the mic) arms no engine.
+	func start(microphone: Bool = true) throws {
+		try queue.sync {
+			if microphone, source.hasMic { try armEngine(reason: "start") }
+			if source.hasMac, useMacTap { startTap() }
+		}
+	}
+
+	/// What the session records right now.
+	var currentSource: NotesRecordSource { queue.sync { source } }
+
+	/// Adds the Mac's audio to a running mic-only session, or takes it off a mic + Mac one. The tap starts on
+	/// its own queue (`AudioDeviceStart` can block seconds on Bluetooth), so this returns at once.
+	func setMacAudio(_ on: Bool) {
+		queue.async { [self] in
+			guard !stopped else { return }
+			if on {
+				guard !source.hasMac else { return }
+				if twoTrack == nil {
+					// Cut what the mic has buffered as its own (short) chunk, then start the shared axis.
+					if let tail = chunker.finish() { emit(tail) }
+					twoTrack = NotesTwoTrackChunker(primary: .mic)
+					sessionHost = mach_absolute_time()
+					micPosition = 0
+					micNeedsSync = false
+				}
+				source = .microphoneAndMac
+				onMacState(.starting)
+				startTap()
+			} else {
+				guard source.hasMac, source.hasMic else { return }
+				tap?.stop()
+				tap = nil
+				source = .microphone
+				onMacState(.off)
+			}
+		}
 	}
 
 	/// Stops the microphone and writes whatever audio is still buffered as the last chunk.
@@ -59,13 +133,18 @@ final class NotesCaptureController: @unchecked Sendable {
 		queue.sync {
 			stopped = true
 			detachEngine()
-			if let tail = chunker.finish() {
+			tap?.stop()
+			tap = nil
+			if twoTrack != nil {
+				if let tail = twoTrack?.finish() { emitPair(tail) }
+			} else if let tail = chunker.finish() {
 				emit(tail)
 			}
 			flushUnwritten()
-			if !unwritten.isEmpty {
-				logger.error("Notes capture stopped with \(self.unwritten.count) chunks unwritten")
-				onFailure("\(unwritten.count) audio chunks could not be saved")
+			let unsaved = unwritten.count + unwrittenPairs.count
+			if unsaved > 0 {
+				logger.error("Notes capture stopped with \(unsaved) chunks unwritten")
+				onFailure("\(unsaved) audio chunks could not be saved")
 			}
 			return nextIndex
 		}
@@ -101,9 +180,12 @@ final class NotesCaptureController: @unchecked Sendable {
 		generation += 1
 		let generation = generation
 		self.converter = converter
-		inputNode.installTap(onBus: 0, bufferSize: 4_096, format: inputFormat) { [weak self] buffer, _ in
+		// After a (re)start the mic's first buffer is placed by its host time on the two-track axis.
+		micNeedsSync = true
+		inputNode.installTap(onBus: 0, bufferSize: 4_096, format: inputFormat) { [weak self] buffer, when in
 			guard let self, let copy = Self.clone(buffer) else { return }
-			queue.async { self.process(copy, generation: generation) }
+			let host = when.isHostTimeValid ? when.hostTime : nil
+			queue.async { self.process(copy, generation: generation, host: host) }
 		}
 		engine.prepare()
 		do {
@@ -164,21 +246,163 @@ final class NotesCaptureController: @unchecked Sendable {
 	func ingest(_ samples: [Float]) {
 		queue.sync {
 			guard !stopped else { return }
+			if twoTrack != nil {
+				handleMic(samples, host: nil)
+				return
+			}
 			for chunk in chunker.append(samples) {
 				emit(chunk)
 			}
 		}
 	}
+
+	/// The Mac track from somewhere other than the tap (the notes harness feeds a file), in step with `ingest`.
+	func ingestMac(_ samples: [Float]) {
+		queue.sync {
+			guard !stopped else { return }
+			handleMac(samples, host: nil, first: false)
+		}
+	}
 	#endif
 
-	private func process(_ buffer: AVAudioPCMBuffer, generation: Int) {
+	private func process(_ buffer: AVAudioPCMBuffer, generation: Int, host: UInt64?) {
 		guard generation == self.generation, !stopped,
 		      let converted = convert(buffer), let channel = converted.floatChannelData?[0]
 		else { return }
 		let samples = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
+		if twoTrack != nil {
+			handleMic(samples, host: host)
+			return
+		}
 		onMeter(Self.meter(samples))
 		for chunk in chunker.append(samples) {
 			emit(chunk)
+		}
+	}
+
+	// MARK: - Mac audio
+
+	/// The output kind as the session sees it. Debug builds can force one (`LEGACYSCRIBE_OUTPUT_KIND=headphones`)
+	/// to exercise the two-track path on a Mac whose output is its built-in speakers.
+	private func resolved(_ kind: OutputKind) -> OutputKind {
+		#if DEBUG
+		if let forced = ProcessInfo.processInfo.environment["LEGACYSCRIBE_OUTPUT_KIND"].flatMap(OutputKind.init(rawValue:)) { return forced }
+		#endif
+		return kind
+	}
+
+	private func startTap() {
+		lastOutput = resolved(CoreAudioProps.outputKind(of: CoreAudioProps.defaultOutputDevice))
+		let tap = MacAudioTap(
+			onSamples: { [weak self] samples, host, first in
+				guard let self else { return }
+				queue.async { self.handleMac(samples, host: host, first: first) }
+			},
+			onStarted: { [weak self] kind in
+				guard let self else { return }
+				queue.async {
+					guard !self.stopped else { return }
+					self.lastOutput = self.resolved(kind)
+					self.onMacState(.on(self.lastOutput))
+				}
+			},
+			onOutputChanged: { [weak self] kind in
+				guard let self else { return }
+				queue.async {
+					guard !self.stopped else { return }
+					self.lastOutput = self.resolved(kind)
+					self.onMacState(.outputChanged(self.lastOutput))
+				}
+			},
+			onBlocked: { [weak self] in
+				guard let self else { return }
+				queue.async { self.onMacState(.blocked) }
+			},
+			onFailed: { [weak self] message in
+				guard let self else { return }
+				queue.async {
+					guard !self.stopped else { return }
+					self.logger.error("Mac audio unavailable: \(message, privacy: .public)")
+					self.onMacState(.blocked)
+					if !self.source.hasMic { self.onFailure("Mac audio couldn't start: \(message)") }
+				}
+			}
+		)
+		self.tap = tap
+		tap.start()
+	}
+
+	private func hostPosition(_ host: UInt64) -> Int {
+		max(0, Int((HostClock.seconds(host) - HostClock.seconds(sessionHost)) * Double(NotesChunker.sampleRate)))
+	}
+
+	private func handleMic(_ samples: [Float], host: UInt64?) {
+		onMeter(Self.meter(samples))
+		guard source.hasMic else { return }
+		var position = micPosition
+		if micNeedsSync, let host {
+			position = max(position, hostPosition(host))
+		}
+		micNeedsSync = false
+		micPosition = position + samples.count
+		for pair in twoTrack?.append(.mic, samples, position: position) ?? [] {
+			emitPair(pair)
+		}
+	}
+
+	private func handleMac(_ samples: [Float], host: UInt64?, first: Bool) {
+		guard !stopped, twoTrack != nil else { return }
+		if !source.hasMic { onMeter(Self.meter(samples)) }
+		var position = macPosition
+		if first, let host {
+			position = max(position, hostPosition(host))
+		}
+		macPosition = position + samples.count
+		for pair in twoTrack?.append(.mac, samples, position: position) ?? [] {
+			emitPair(pair)
+		}
+	}
+
+	/// On speakers the microphone also hears the Mac, so its words would be labelled "You": while the output
+	/// is speakers only the Mac track goes into the chunk (`NotesRecordSource.effective`).
+	private func emitPair(_ pair: NotesChunkPair) {
+		var pair = pair
+		if pair.mac != nil, !source.effective(output: lastOutput).hasMic { pair.mic = nil }
+		guard pair.mic != nil || pair.mac != nil else { return }
+		pair.index = nextIndex
+		nextIndex += 1
+		flushUnwritten()
+		if !writePair(pair) {
+			unwrittenPairs.append(pair)
+			onFailure("Couldn't save audio; retrying")
+		}
+	}
+
+	/// `<index>.mac.wav` is renamed into place first and `<index>.wav` last: the engine wakes on the last file.
+	private func writePair(_ pair: NotesChunkPair) -> Bool {
+		let fm = FileManager.default
+		var partials: [(partial: URL, destination: URL)] = []
+		do {
+			for (samples, destination) in [(pair.mac, folder.pendingMacChunkURL(pair.index)), (pair.mic, folder.pendingChunkURL(pair.index))] {
+				guard let samples else { continue }
+				let partial = destination.appendingPathExtension("partial")
+				fm.removeItemIfExists(at: partial)
+				guard fm.createFile(atPath: partial.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+				let handle = try FileHandle(forWritingTo: partial)
+				defer { try? handle.close() }
+				try handle.write(contentsOf: PCM16WAV.data(samples: samples))
+				try handle.synchronize()
+				partials.append((partial, destination))
+			}
+			for (partial, destination) in partials {
+				guard rename(partial.path, destination.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+			}
+			onChunk(pair.index)
+			return true
+		} catch {
+			for (partial, _) in partials { fm.removeItemIfExists(at: partial) }
+			logger.error("Notes chunk \(pair.index) not written: \(error.localizedDescription, privacy: .public)")
+			return false
 		}
 	}
 
@@ -195,6 +419,9 @@ final class NotesCaptureController: @unchecked Sendable {
 	private func flushUnwritten() {
 		while let first = unwritten.first, write(first.samples, index: first.index) {
 			unwritten.removeFirst()
+		}
+		while let first = unwrittenPairs.first, writePair(first) {
+			unwrittenPairs.removeFirst()
 		}
 	}
 

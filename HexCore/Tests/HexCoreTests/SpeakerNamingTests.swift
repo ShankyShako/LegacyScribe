@@ -54,7 +54,7 @@ struct SpeakerNamingTests {
 			NotesTranscriptTurn(speaker: 1, text: "Can we bring a laptop?"),
 		]))
 
-		try SpeakerNaming.apply(name: "  Dr.  Lee ", to: 2, remember: false, registry: &registry, store: store)
+		try SpeakerNaming.apply(name: "  Dr.  Lee ", to: 2, remember: false, sessionID: "s1", registry: &registry, store: store)
 		try folder.saveSpeakers(registry)
 		let loaded = try #require(folder.loadSpeakers())
 		#expect(loaded.label(2) == "Dr. Lee")
@@ -69,9 +69,9 @@ struct SpeakerNamingTests {
 		// "You" (the voiceprint speaker) can't be renamed; naming someone else "you" makes them the user,
 		// shown merged into "You", with no voice saved.
 		#expect(throws: SpeakerNamingError.notRenamable) {
-			try SpeakerNaming.apply(name: "Me", to: 1, remember: false, registry: &registry, store: store)
+			try SpeakerNaming.apply(name: "Me", to: 1, remember: false, sessionID: "s1", registry: &registry, store: store)
 		}
-		try SpeakerNaming.apply(name: " you ", to: 2, remember: true, registry: &registry, store: store)
+		try SpeakerNaming.apply(name: " you ", to: 2, remember: true, sessionID: "s1", registry: &registry, store: store)
 		#expect(registry.consolidated().label(2) == "You")
 		#expect(registry.consolidated().speakerCount == 1)
 		#expect(store.all().isEmpty)
@@ -85,19 +85,20 @@ struct SpeakerNamingTests {
 		var registry = SpeakerRegistry(voiceprints: [Vectors.voiceprint()])
 		_ = registry.assign(Vectors.axis(2), seconds: 340)
 
-		try SpeakerNaming.apply(name: "Dr. Lee", to: 2, remember: true, registry: &registry, store: store, newID: { "person-a" })
+		try SpeakerNaming.apply(name: "Dr. Lee", to: 2, remember: true, sessionID: "s1", registry: &registry, store: store, newID: { "person-a" })
 		let saved = try #require(store.load("person-a"))
 		#expect(saved.name == "Dr. Lee")
 		#expect(!saved.isUser)
 		#expect(saved.embedding == Vectors.axis(2))
 		#expect(saved.sourceSeconds == 340)
+		#expect(saved.samples?.map(\.source) == ["s1/2"])
 		#expect(registry.speaker(2)?.voiceprintID == "person-a")
 
 		// A later session recognises the voice; renaming it there renames the voiceprint.
 		var later = SpeakerRegistry(voiceprints: store.all())
 		let id = later.assign(Vectors.axis(2), seconds: 10)
 		#expect(later.label(id) == "Dr. Lee")
-		try SpeakerNaming.apply(name: "Dr. Priya Lee", to: id, remember: false, registry: &later, store: store)
+		try SpeakerNaming.apply(name: "Dr. Priya Lee", to: id, remember: false, sessionID: "s1", registry: &later, store: store)
 		#expect(store.load("person-a")?.name == "Dr. Priya Lee")
 		#expect(store.all().count == 1)
 		#expect(later.label(id) == "Dr. Priya Lee")
@@ -111,11 +112,11 @@ struct SpeakerNamingTests {
 
 		var registry = SpeakerRegistry(voiceprints: [Vectors.voiceprint()])
 		_ = registry.assign(Vectors.axis(2), seconds: 100)
-		try SpeakerNaming.apply(name: "dr. lee", to: 2, remember: true, registry: &registry, store: store, newID: { "person-new" })
+		try SpeakerNaming.apply(name: "dr. lee", to: 2, remember: true, sessionID: "s1", registry: &registry, store: store, newID: { "person-new" })
 
 		#expect(store.all().map(\.id) == ["person-lee"])
 		let merged = try #require(store.load("person-lee"))
-		#expect(merged.name == "dr. lee")
+		#expect(merged.name == "Dr. Lee")
 		#expect(merged.sourceSeconds == 400)
 		#expect(merged.sourceCount == 2)
 		// 3:1 by seconds: (0.75, 0.25) normalized.
@@ -125,15 +126,18 @@ struct SpeakerNamingTests {
 		#expect(abs(Vectors.norm(merged.embedding) - 1) < 1e-5)
 		#expect(registry.speaker(2)?.voiceprintID == "person-lee")
 
-		// A recognised person renamed to someone else's name: the two voiceprints become one.
+		// A recognised person renamed to someone else's name is a correction: Sam stays (an old file with no
+		// samples is never deleted) and the session's voice joins Dr. Lee.
 		try store.save(Self.person("person-sam", "Sam", axis: 3, seconds: 0))
 		var later = SpeakerRegistry(voiceprints: store.all())
 		let sam = later.assign(Vectors.axis(3), seconds: 5)
-		try SpeakerNaming.apply(name: "Dr. Lee", to: sam, remember: true, registry: &later, store: store)
-		#expect(store.all().map(\.id) == ["person-lee"])
+		try SpeakerNaming.apply(name: "Dr. Lee", to: sam, remember: true, sessionID: "s1", registry: &later, store: store)
+		#expect(store.all().map(\.id) == ["person-lee", "person-sam"])
+		#expect(store.load("person-sam")?.name == "Sam")
+		#expect(store.load("person-sam")?.embedding == Vectors.axis(3))
 		#expect(later.speaker(sam)?.voiceprintID == "person-lee")
-		// Sam had no speech seconds: equal weights.
-		#expect(store.load("person-lee")?.sourceSeconds == 400)
+		#expect(store.load("person-lee")?.sourceSeconds == 405)
+		#expect(store.load("person-lee")?.samples?.count == 3)
 	}
 
 	@Test
@@ -167,5 +171,169 @@ struct SpeakerNamingTests {
 		#expect(chunk.label(2) == "Dr. Lee")
 		#expect(chunk.speaker(2)?.voiceprintID == "person-a")
 		#expect(chunk.label(3) == "Speaker 3")
+	}
+
+	// MARK: Samples and corrections
+
+	/// A session speaker recognised as the stored `person` and heard at `voice`.
+	static func recognised(_ person: Voiceprint, voice: [Float], seconds: Double = 20) -> (SpeakerRegistry, Int) {
+		var registry = SpeakerRegistry(voiceprints: [Vectors.voiceprint(), person])
+		let id = registry.assign(voice, seconds: seconds)
+		return (registry, id)
+	}
+
+	static func sampled(_ id: String, _ name: String, axis: Int, source: String, seconds: Double = 60) -> Voiceprint {
+		var person = person(id, name, axis: axis, seconds: seconds)
+		person.samples = [.init(source: source, embedding: Vectors.axis(axis), seconds: seconds, addedAt: Date(timeIntervalSince1970: 1_700_000_000))]
+		return person
+	}
+
+	@Test
+	func correctingAMatchLeavesThePersonAloneAndStoresTheSessionVoiceUnderTheNewName() throws {
+		let store = VoiceprintStoreTests.temporaryStore()
+		defer { try? FileManager.default.removeItem(at: store.directory) }
+		var eli = Self.sampled("person-eli", "Eli", axis: 1, source: "old/2")
+		eli.samples?.append(.init(source: "s9/\(SpeakerRegistry.rememberedIDBase)", embedding: Vectors.axis(1), seconds: 30, addedAt: Date()))
+		eli.recomputeFromSamples()
+		try store.save(eli)
+
+		// The voice is 0.6 from Eli's: recognised, but it is Hrushi.
+		let voice = Self.atScore(0.6, near: 1, other: 5)
+		var (registry, id) = Self.recognised(eli, voice: voice)
+		#expect(registry.label(id) == "Eli")
+		#expect(registry.speaker(id)?.embedding == Vectors.axis(1))
+		try SpeakerNaming.apply(name: "Hrushi", to: id, remember: true, sessionID: "s9", registry: &registry, store: store, newID: { "person-hrushi" })
+
+		let keptEli = try #require(store.load("person-eli"))
+		#expect(keptEli.name == "Eli")
+		#expect(keptEli.samples?.map(\.source) == ["old/2"])
+		#expect(keptEli.embedding == Vectors.axis(1))
+		#expect(keptEli.sourceCount == 1)
+		let hrushi = try #require(store.load("person-hrushi"))
+		#expect(hrushi.name == "Hrushi")
+		#expect(hrushi.samples?.map(\.source) == ["s9/\(id)"])
+		// The session's own voice, not Eli's stored one.
+		#expect(Voiceprint.cosine(hrushi.embedding, voice) > 0.999)
+		#expect(Voiceprint.cosine(hrushi.embedding, Vectors.axis(1)) < 0.7)
+		#expect(registry.speaker(id)?.voiceprintID == "person-hrushi")
+		#expect(registry.label(id) == "Hrushi")
+	}
+
+	@Test
+	func aCorrectionDeletesAPersonWhoseOnlySampleItWas() throws {
+		let store = VoiceprintStoreTests.temporaryStore()
+		defer { try? FileManager.default.removeItem(at: store.directory) }
+		let eli = Self.sampled("person-eli", "Eli", axis: 1, source: "s2/\(SpeakerRegistry.rememberedIDBase)")
+		try store.save(eli)
+		// Make the speaker's source match: it is numbered `rememberedIDBase` in a session seeded with Eli.
+		var (registry, id) = Self.recognised(eli, voice: Vectors.axis(1))
+		#expect(id == SpeakerRegistry.rememberedIDBase)
+		try SpeakerNaming.apply(name: "Hrushi", to: id, remember: false, sessionID: "s2", registry: &registry, store: store, newID: { "person-h" })
+		#expect(store.load("person-eli") == nil)
+		#expect(store.all().map(\.id) == ["person-h"])
+		// Corrected to a name nobody has, with Eli's samples gone and no session voice leaking Eli's own.
+		#expect(registry.speaker(id)?.voiceprintID == "person-h")
+	}
+
+	@Test
+	func aCorrectionWithNoSessionVoiceJustNamesAndUnlinks() throws {
+		let store = VoiceprintStoreTests.temporaryStore()
+		defer { try? FileManager.default.removeItem(at: store.directory) }
+		let eli = Self.sampled("person-eli", "Eli", axis: 1, source: "other/2")
+		try store.save(eli)
+		var registry = SpeakerRegistry(voiceprints: [Vectors.voiceprint(), eli])
+		// Fixed speaker nobody has been assigned: no `heard`.
+		try SpeakerNaming.apply(name: "Hrushi", to: SpeakerRegistry.rememberedIDBase, remember: true, sessionID: "s3", registry: &registry, store: store)
+		#expect(store.all().map(\.id) == ["person-eli"])
+		#expect(store.load("person-eli") == eli)
+		#expect(registry.label(SpeakerRegistry.rememberedIDBase) == "Hrushi")
+		#expect(registry.speaker(SpeakerRegistry.rememberedIDBase)?.voiceprintID == nil)
+	}
+
+	@Test
+	func aNearIdenticalNameRenamesAndTheSameSourceDoesNotStack() throws {
+		#expect(SpeakerNaming.isSameName("Dr. Lee", "Dr. Priya Lee"))
+		#expect(SpeakerNaming.isSameName("Hrushi", "hrushi"))
+		#expect(SpeakerNaming.isSameName("Priya", "Priyaa"))
+		#expect(!SpeakerNaming.isSameName("Eli", "Hrushi"))
+		#expect(!SpeakerNaming.isSameName("Dr. Lee", "Dr. Smith"))
+
+		let store = VoiceprintStoreTests.temporaryStore()
+		defer { try? FileManager.default.removeItem(at: store.directory) }
+		var registry = SpeakerRegistry(voiceprints: [Vectors.voiceprint()])
+		_ = registry.assign(Vectors.axis(2), seconds: 50)
+		var ids = ["person-a", "person-b"]
+		try SpeakerNaming.apply(name: "Sam", to: 2, remember: true, sessionID: "s5", registry: &registry, store: store, newID: { ids.removeFirst() })
+		// Named again (another spelling, then the unlinked speaker once more): still one sample.
+		try SpeakerNaming.apply(name: "sam", to: 2, remember: true, sessionID: "s5", registry: &registry, store: store, newID: { ids.removeFirst() })
+		registry.rename(2, to: nil, voiceprintID: nil)
+		try SpeakerNaming.apply(name: "Sam", to: 2, remember: true, sessionID: "s5", registry: &registry, store: store, newID: { ids.removeFirst() })
+		let sam = try #require(store.all().first)
+		#expect(store.all().count == 1)
+		#expect(sam.samples?.count == 1)
+		#expect(sam.sourceCount == 1)
+		#expect(sam.sourceSeconds == 50)
+		// Merging replaces a later sample of the same source.
+		var newer = sam
+		newer.samples = [.init(source: "s5/2", embedding: Vectors.axis(4), seconds: 10, addedAt: Date())]
+		newer.recomputeFromSamples()
+		let merged = sam.merged(with: newer)
+		#expect(merged.samples?.count == 1)
+		#expect(merged.embedding == Vectors.axis(4))
+		#expect(merged.sourceSeconds == 10)
+	}
+
+	@Test
+	func anOldVoiceprintFileAndAnOldSpeakersFileStillDecode() throws {
+		let store = VoiceprintStoreTests.temporaryStore()
+		defer { try? FileManager.default.removeItem(at: store.directory) }
+		try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+		let values = (0 ..< Voiceprint.dimensions).map { $0 == 3 ? "1" : "0" }.joined(separator: ",")
+		let json = """
+		{"embedder":"wespeaker-v2","embedding":[\(values)],"enrolledAt":"2026-10-17T10:00:00Z","id":"person-old","isUser":false,\
+		"name":"Eli","selfScoreMedian":1,"sourceCount":2,"sourceSeconds":80}
+		"""
+		try Data(json.utf8).write(to: store.directory.appending(component: "person-old.json"))
+		let old = try #require(store.load("person-old"))
+		#expect(old.samples == nil)
+		#expect(old.sourceCount == 2)
+		// A sample joins it as a third source count; the legacy voice counts as one sample worth 80 s.
+		let more = old.adding(.init(source: "s1/2", embedding: Vectors.axis(4), seconds: 80, addedAt: Date()))
+		#expect(more.samples?.count == 2)
+		#expect(more.sourceSeconds == 160)
+
+		let speakers = """
+		{"speakers":[{"embedding":[\(values)],"fixed":true,"id":1001,"name":"Eli","seconds":4,"turns":1,"voiceprintID":"person-old"}]}
+		"""
+		let registry = try JSONDecoder().decode(SpeakerRegistry.self, from: Data(speakers.utf8))
+		#expect(registry.speaker(1001)?.heard == nil)
+		#expect(registry.speaker(1001)?.sessionVoice.isEmpty == true)
+	}
+
+	@Test
+	func aFixedSpeakerKeepsItsStoredVoiceAndHearsItsOwn() {
+		let lee = Self.person("person-lee", "Dr. Lee", axis: 1)
+		var registry = SpeakerRegistry(voiceprints: [Vectors.voiceprint(), lee])
+		let voice = Self.atScore(0.6, near: 1, other: 7)
+		let id = registry.assign(voice, seconds: 10)
+		#expect(id == SpeakerRegistry.rememberedIDBase)
+		#expect(registry.speaker(id)?.embedding == Vectors.axis(1))
+		#expect(Voiceprint.cosine(registry.speaker(id)?.heard ?? [], voice) > 0.999)
+		registry.addSpeech(to: id, seconds: 5, embedding: Vectors.axis(7))
+		#expect(registry.speaker(id)?.embedding == Vectors.axis(1))
+		#expect(registry.speaker(id)?.heard != voice)
+	}
+
+	@Test
+	func theMacTrackCanNotBecomeYou() {
+		var registry = SpeakerRegistry(voiceprints: [Vectors.voiceprint()])
+		// A voice just like the user's, on the Mac track: not You.
+		let alike = Self.atScore(0.9, near: 0, other: 6)
+		let id = registry.assign(alike, seconds: 8, allowUser: false)
+		#expect(id != 1)
+		#expect(registry.userSpeakerID == 1)
+		#expect(registry.speaker(1)?.turns == 0)
+		// The same voice on the mic track still is.
+		#expect(registry.assign(alike, seconds: 8) == 1)
 	}
 }

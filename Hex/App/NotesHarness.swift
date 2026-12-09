@@ -7,7 +7,10 @@ import HexCore
 /// transcript commits, notes writer) fed from a WAV file instead of the microphone. Debug builds only; the
 /// data root comes from `LEGACYSCRIBE_DATA_ROOT` so a run never touches the user's sessions.
 ///
-///     "LegacyScribe Debug" --notes-harness record <file.wav> [--speed 20]
+///     "LegacyScribe Debug" --notes-harness record <file.wav> [--speed 20] [--mac <file.wav> | --mac-tap]
+///         [--source microphone|microphoneAndMac|macOnly]
+///         --mac feeds a second WAV as the Mac-audio track (in step with the first); --mac-tap runs the real
+///         Core Audio tap instead (use --speed 1 and play something with afplay).
 ///     "LegacyScribe Debug" --notes-harness resume
 ///     "LegacyScribe Debug" --notes-harness enrol <folder of recordings>
 ///     "LegacyScribe Debug" --notes-harness taps <file.wav> --script "p; w 0.15; r; ..."   (NotesTapHarness)
@@ -45,16 +48,44 @@ enum NotesHarness {
 				guard format.sampleRate == 16_000, format.channelCount == 1, format.commonFormat == .pcmFormatFloat32,
 				      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)
 				else { throw HarnessError("the feed must be a 16 kHz mono WAV") }
+				var macFile: AVAudioFile?
+				if let index = arguments.firstIndex(of: "--mac"), index + 1 < arguments.count {
+					let mac = try AVAudioFile(forReading: URL(fileURLWithPath: arguments[index + 1]))
+					guard mac.processingFormat.sampleRate == 16_000, mac.processingFormat.channelCount == 1 else {
+						throw HarnessError("the Mac feed must be a 16 kHz mono WAV")
+					}
+					macFile = mac
+				}
+				let liveTap = arguments.contains("--mac-tap")
+				var source: NotesRecordSource?
+				if macFile != nil || liveTap { source = .microphoneAndMac }
+				if let index = arguments.firstIndex(of: "--source"), index + 1 < arguments.count {
+					guard let chosen = NotesRecordSource(rawValue: arguments[index + 1]) else { throw HarnessError("unknown --source") }
+					source = chosen
+				}
 				print(json(["event": "loaded", "seconds": Double(file.length) / 16_000]))
-				let id = try await engine.start(microphone: false)
-				print(json(["event": "started", "session": id]))
+				let id = try await engine.start(microphone: false, source: source, macTap: liveTap)
+				print(json(["event": "started", "session": id, "source": (source ?? .microphone).rawValue]))
+				let macWatcher = Task {
+					for await event in engine.macEvents.subscribe() { print(json(["event": "mac", "detail": "\(event)"])) }
+				}
 				let watcher = Task { await watch(engine) }
-				while file.framePosition < file.length {
-					try file.read(into: buffer, frameCount: 16_000)
-					await engine.ingest(Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))))
+				let macBuffer = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!, frameCapacity: 16_000)!
+				while file.framePosition < file.length || (macFile.map { $0.framePosition < $0.length } ?? false) {
+					if file.framePosition < file.length {
+						try file.read(into: buffer, frameCount: 16_000)
+						await engine.ingest(Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))))
+					}
+					if let macFile, macFile.framePosition < macFile.length {
+						try macFile.read(into: macBuffer, frameCount: 16_000)
+						await engine.ingestMac(Array(UnsafeBufferPointer(start: macBuffer.floatChannelData![0], count: Int(macBuffer.frameLength))))
+					}
 					try await Task.sleep(for: .seconds(1 / speed))
 				}
 				await engine.stop()
+				// The tap and its aggregate are gone before the process exits.
+				MacAudioTap.tearDownAll()
+				macWatcher.cancel()
 				print(json(["event": "stopped", "session": id]))
 				await watcher.value
 			case "resume":

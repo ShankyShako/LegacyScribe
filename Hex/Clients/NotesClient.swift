@@ -103,6 +103,13 @@ enum NotesEvent: Equatable, Sendable {
 	case discardedSilent(String)
 }
 
+/// Mac-audio news for the pill, on its own stream so `NotesEvent` and its consumers stay as they were.
+enum MacAudioEvent: Equatable, Sendable {
+	/// A mic-only session heard nothing on the mic while the Mac plays: offer to add the Mac's audio.
+	case suggested
+	case state(MacAudioState)
+}
+
 enum NotesError: Error, LocalizedError, Equatable {
 	case cohereMissing
 	case alreadyRecording
@@ -132,6 +139,13 @@ struct NotesClient {
 	/// Stops capture and deletes the session: it was started by mistake.
 	var discard: @Sendable () async -> Void
 	var events: @Sendable () -> AsyncStream<NotesEvent> = { AsyncStream { $0.finish() } }
+	/// Mac-audio suggestions and track state for the running session.
+	var macAudioEvents: @Sendable () -> AsyncStream<MacAudioEvent> = { AsyncStream { $0.finish() } }
+	/// Adds the Mac's audio to the running session or takes it off.
+	var setMacAudio: @Sendable (_ on: Bool) async -> Void
+	/// Settings: a short tap that hears the Mac so the permission prompt comes there, not mid-meeting. Plays
+	/// nothing; true when sound was heard. Runs a tap only, nothing is recorded or stored.
+	var probeMacAudio: @Sendable () async -> Bool = { false }
 	var meters: @Sendable () -> AsyncStream<Meter> = { AsyncStream { $0.finish() } }
 	/// Picks up sessions a quit or crash left unfinished.
 	var resumeUnfinished: @Sendable () async -> Void
@@ -172,6 +186,9 @@ extension NotesClient: DependencyKey {
 			stop: { await engine.stop() },
 			discard: { await engine.discard() },
 			events: { engine.events.subscribe() },
+			macAudioEvents: { engine.macEvents.subscribe() },
+			setMacAudio: { await engine.setMacAudio($0) },
+			probeMacAudio: { await MacAudioTap.probe(seconds: 1) },
 			meters: { engine.meters.subscribe() },
 			resumeUnfinished: { await engine.resumeUnfinished() },
 			retryNotes: { await engine.retryNotes($0) },
@@ -247,6 +264,10 @@ actor NotesEngine {
 
 	nonisolated let events = NotesBroadcast<NotesEvent>()
 	nonisolated let meters = NotesBroadcast<Meter>()
+	nonisolated let macEvents = NotesBroadcast<MacAudioEvent>()
+	/// Decides when a mic-only session should offer Mac audio; its output observer lives for the capture.
+	private var suggestion = MacAudioSuggestionWatch()
+	private var outputObserver: OutputObserver?
 
 	private var capture: NotesCaptureController?
 	private var capturingID: String?
@@ -285,10 +306,10 @@ actor NotesEngine {
 
 	/// A new session's speakers: the stored voiceprints, the user's first ("You"). A person saved as "Me"
 	/// is the user too, so once the user's own voice is learned it isn't seeded beside it.
-	private func seededRegistry() -> SpeakerRegistry {
+	private func seededRegistry(micIsUser: Bool = false) -> SpeakerRegistry {
 		let all = voiceprints.all()
 		let hasUser = all.contains(where: \.isUser)
-		return SpeakerRegistry(voiceprints: all.filter { $0.isUser || !(hasUser && SpeakerRegistry.isSelfName($0.name)) })
+		return SpeakerRegistry(voiceprints: all.filter { $0.isUser || !(hasUser && SpeakerRegistry.isSelfName($0.name)) }, micIsUser: micIsUser)
 	}
 
 	/// The session's speakers: in memory while it is unfinished, else from `speakers.json`.
@@ -308,7 +329,8 @@ actor NotesEngine {
 	// MARK: - Capture
 
 	/// `microphone: false` (Debug only) skips the audio engine; the harness feeds samples with `ingest`.
-	func start(microphone: Bool = true) async throws -> String {
+	/// `source` (Debug harness) overrides the Settings choice; `macTap: false` leaves the Mac track to `ingestMac`.
+	func start(microphone: Bool = true, source: NotesRecordSource? = nil, macTap: Bool = true) async throws -> String {
 		guard capture == nil else { throw NotesError.alreadyRecording }
 		guard await cohere.isModelAvailable(cohereModel) else { throw NotesError.cohereMissing }
 
@@ -320,7 +342,15 @@ actor NotesEngine {
 		}
 		let folder = folder(id)
 		try folder.createDirectories()
-		let session = NotesSession(id: id, startedAt: startedAt)
+		let recordSource = source ?? hexSettings.notesRecordSource
+		var session = NotesSession(id: id, startedAt: startedAt)
+		// Mic-only sessions keep the manifest as it always was.
+		if recordSource != .microphone { session.recordSource = recordSource }
+		// One-shot opt-in: this session keeps its audio, and the setting is spent.
+		if hexSettings.notesKeepNextSessionAudio {
+			session.keepAudio = true
+			$hexSettings.withLock { $0.notesKeepNextSessionAudio = false }
+		}
 		try folder.saveManifest(session)
 
 		let events = events
@@ -331,10 +361,13 @@ actor NotesEngine {
 			voiceIsolation: hexSettings.voiceIsolationInNotes,
 			onChunk: { [weak self] _ in self?.wake() },
 			onMeter: { meters.yield($0) },
-			onFailure: { events.yield(.captureFailed($0)) }
+			onFailure: { events.yield(.captureFailed($0)) },
+			source: recordSource,
+			useMacTap: macTap,
+			onMacState: { [macEvents] in macEvents.yield(.state($0)) }
 		)
 		do {
-			if microphone { try capture.start() }
+			try capture.start(microphone: microphone)
 		} catch {
 			try? FileManager.default.removeItem(at: folder.url)
 			throw error
@@ -343,9 +376,16 @@ actor NotesEngine {
 		capturingID = id
 		sessions[id] = session
 		transcripts[id] = NotesTranscript()
-		registries[id] = seededRegistry()
+		registries[id] = seededRegistry(micIsUser: recordSource == .microphoneAndMac)
 		silence = NotesSilenceWatch()
 		silenceReported = false
+		suggestion = MacAudioSuggestionWatch()
+		outputObserver?.stop()
+		let observer = OutputObserver { [weak self] _, kind in
+			Task { await self?.outputChanged(kind) }
+		}
+		outputObserver = observer
+		observer.start()
 		let labelSpeakers = hexSettings.notesSpeakerLabels
 		Task { [voice, speakers, logger] in
 			do {
@@ -371,6 +411,10 @@ actor NotesEngine {
 		capture?.ingest(samples)
 	}
 
+	func ingestMac(_ samples: [Float]) {
+		capture?.ingestMac(samples)
+	}
+
 	/// Chunks listed in `LEGACYSCRIBE_NOTES_FAIL` ("5x1,8x2": chunk 5 fails once, chunk 8 twice) throw
 	/// instead of transcribing, to force Cohere resets in the crash test.
 	private static let injectedFailures: [Int: Int] = {
@@ -390,6 +434,8 @@ actor NotesEngine {
 		let chunks = capture.stop()
 		self.capture = nil
 		capturingID = nil
+		outputObserver?.stop()
+		outputObserver = nil
 		update(id) {
 			$0.stage = .transcribing
 			$0.endedAt = Date()
@@ -405,6 +451,8 @@ actor NotesEngine {
 		_ = capture.stop()
 		self.capture = nil
 		capturingID = nil
+		outputObserver?.stop()
+		outputObserver = nil
 		sessions[id] = nil
 		transcripts[id] = nil
 		registries[id] = nil
@@ -412,6 +460,32 @@ actor NotesEngine {
 		FileManager.default.removeItemIfExists(at: folder(id).url)
 		logger.notice("Notes session \(id, privacy: .public) discarded")
 		events.yield(.changed(id))
+	}
+
+	/// Adds or removes the Mac's audio in the running session (⌃⌥A, the pill). Either use ends the suggestions.
+	func setMacAudio(_ on: Bool) {
+		guard let capture, let id = capturingID else { return }
+		suggestion.dismiss()
+		capture.setMacAudio(on)
+		let source = capture.currentSource
+		update(id) { $0.recordSource = on ? .microphoneAndMac : source }
+	}
+
+	private func outputChanged(_ kind: OutputKind) {
+		if kind == .headphones { suggestion.outputBecameHeadphones() }
+	}
+
+	/// After each chunk of a mic-only session: a quiet mic while the Mac plays → `.suggested`. Before any tap
+	/// has ever delivered sound, only running-output processes can say so (no permission prompt); after, a short
+	/// tap listens, because an app holding the output open silently (Zoom) would otherwise fool the check.
+	private func considerSuggestion(_ id: String, seconds: Double, spoke: Bool) async {
+		guard id == capturingID, let capture, capture.currentSource == .microphone else { return }
+		guard suggestion.record(seconds: seconds, speech: spoke) else { return }
+		let playing = MacAudioTap.confirmed
+			? await MacAudioTap.probe()
+			: !MacAudioTap.otherProcessesRunningOutput().isEmpty
+		logger.notice("Notes session \(id, privacy: .public): quiet mic, Mac playing = \(playing)")
+		if playing, id == capturingID { macEvents.yield(.suggested) }
 	}
 
 	// MARK: - Worker
@@ -477,13 +551,38 @@ actor NotesEngine {
 		}
 	}
 
+	/// After a chunk's transcript line is committed: delete its files, or move them to `kept-audio/` for a session
+	/// that opted in. A failed move logs and deletes; it never blocks the commit. Order of `files` is kept (wake file last).
+	private func removeOrKeep(_ files: [URL], id: String, folder: NotesSessionFolder) {
+		let fm = FileManager.default
+		let keep = (sessions[id] ?? folder.loadManifest())?.keepAudio == true
+		for file in files where fm.fileExists(atPath: file.path) {
+			guard keep else { fm.removeItemIfExists(at: file); continue }
+			do {
+				try fm.createDirectory(at: folder.keptAudioURL, withIntermediateDirectories: true)
+				let destination = folder.keptAudioURL.appending(component: file.lastPathComponent)
+				fm.removeItemIfExists(at: destination)
+				try fm.moveItem(at: file, to: destination)
+			} catch {
+				logger.error("Notes kept audio \(file.lastPathComponent, privacy: .public) not moved, deleting it: \(error.localizedDescription, privacy: .public)")
+				fm.removeItemIfExists(at: file)
+			}
+		}
+	}
+
 	/// Transcribes one pending chunk, commits it to the transcript, then deletes its audio.
 	private func transcribe(_ id: String, chunk: Int) async {
 		let folder = folder(id)
 		let url = folder.pendingChunkURL(chunk)
 		var transcript = transcripts[id] ?? folder.transcript.load()
 		if transcript.contains(chunk: chunk) {
-			FileManager.default.removeItemIfExists(at: url)
+			removeOrKeep([folder.pendingMacChunkURL(chunk), url], id: id, folder: folder)
+			return
+		}
+		// A chunk with a Mac track, or any chunk of a session whose "You" is the mic track (no voice to match).
+		if FileManager.default.fileExists(atPath: folder.pendingMacChunkURL(chunk).path)
+			|| (registries[id] ?? folder.loadSpeakers())?.speakers.contains(where: { $0.embedding.isEmpty }) == true {
+			await transcribeTwoTrack(id, chunk: chunk)
 			return
 		}
 
@@ -546,6 +645,7 @@ actor NotesEngine {
 			logger.notice("Notes session \(id, privacy: .public): no speech for \(Int(self.silence.silentSeconds)) s, asking to stop")
 			events.yield(.silenceLimitReached)
 		}
+		await considerSuggestion(id, seconds: Double(samples?.count ?? 0) / Double(NotesChunker.sampleRate), spoke: spoke)
 
 		transcript = transcripts[id] ?? transcript
 		// The chunk's length, for the Trim timeline; absent when its file couldn't be read.
@@ -563,7 +663,158 @@ actor NotesEngine {
 			try? FileManager.default.createDirectory(at: folder.failedURL, withIntermediateDirectories: true)
 			try? FileManager.default.moveItem(at: url, to: folder.failedChunkURL(chunk))
 		} else {
-			FileManager.default.removeItemIfExists(at: url)
+			removeOrKeep([url], id: id, folder: folder)
+		}
+		if Self.footprint() > Self.footprintLimit {
+			logger.notice("Notes footprint over the limit; reloading Cohere")
+			await cohere.unload()
+		}
+		events.yield(.changed(id))
+	}
+
+	// MARK: - Two tracks
+
+	/// A turn of one track, with that track's samples.
+	private struct TrackTurn {
+		var turn: NotesTurn
+		var samples: [Float]
+		var isMic: Bool
+	}
+
+	/// What the diarizer is not asked about: every Mac turn when speaker labels are off or the model is missing
+	/// shares this one voice, so the Mac side is one speaker rather than none.
+	private static let macFallbackEmbedding: [Float] = [1] + [Float](repeating: 0, count: 255)
+
+	/// One track's turns: the Silero speech as turns (the mic track has one voice, no diarizer), or on the Mac
+	/// track the diarizer's. The whole track as one turn when the detector can't load.
+	private func trackTurns(_ id: String, samples: [Float]?, isMic: Bool, chunk: Int) async -> [TrackTurn] {
+		guard let samples, !NotesChunker.isSilent(samples) else { return [] }
+		let whole = 0 ..< samples.count
+		let ranges: [Range<Int>]
+		do {
+			ranges = try await voice.speechRanges(in: samples)
+			guard NotesSpeech.joined(samples, ranges: ranges) != nil else { return [] }
+		} catch {
+			logger.error("Notes chunk \(chunk) \(isMic ? "mic" : "Mac") speech detection failed, using all of it: \(error.localizedDescription, privacy: .public)")
+			return [TrackTurn(turn: NotesTurn(localSpeaker: isMic ? "mic" : "mac", range: whole, speech: [whole], embedding: isMic ? [] : Self.macFallbackEmbedding), samples: samples, isMic: isMic)]
+		}
+		let turns: [NotesTurn]
+		if isMic {
+			turns = NotesTurns.turns(from: ranges.map { SpeakerSegment(localSpeaker: "mic", range: $0, embedding: []) }, speech: ranges)
+		} else if hexSettings.notesSpeakerLabels, let found = await speakerTurns(id, samples: samples, speech: ranges, chunk: chunk) {
+			turns = found
+		} else {
+			turns = NotesTurns.turns(from: ranges.map { SpeakerSegment(localSpeaker: "mac", range: $0, embedding: Self.macFallbackEmbedding) }, speech: ranges)
+		}
+		return turns.map { TrackTurn(turn: $0, samples: samples, isMic: isMic) }
+	}
+
+	/// A chunk with a Mac track (and usually the mic): the mic's turns are the user, the Mac's go through the
+	/// diarizer, and all of them are transcribed in the order they started. Commit, then delete both files.
+	private func transcribeTwoTrack(_ id: String, chunk: Int) async {
+		let folder = folder(id)
+		let micURL = folder.pendingChunkURL(chunk)
+		let macURL = folder.pendingMacChunkURL(chunk)
+		let micSamples = (try? Data(contentsOf: micURL)).flatMap(PCM16WAV.samples(from:))
+		let macSamples = (try? Data(contentsOf: macURL)).flatMap(PCM16WAV.samples(from:))
+		var registry = registries[id] ?? seededRegistry()
+		let userID: Int? = micSamples == nil ? registry.userSpeakerID : registry.ensureMicUser()
+
+		let micTurns = await trackTurns(id, samples: micSamples, isMic: true, chunk: chunk)
+		let macTurns = await trackTurns(id, samples: macSamples, isMic: false, chunk: chunk)
+		let all = (micTurns + macTurns).sorted { $0.turn.range.lowerBound < $1.turn.range.lowerBound }
+		var kept: [NotesTranscriptTurn] = []
+		var gap = false
+		var lastMacSpeaker: Int? = transcripts[id]?.lines.last(where: { $0.turns != nil })?.turns?.last(where: { $0.speaker != userID })?.speaker
+		for item in all {
+			guard let audio = NotesSpeech.joined(item.samples, ranges: item.turn.speech) else { continue }
+			let turnURL = FileManager.default.temporaryDirectory.appending(component: "notes-turn-\(UUID().uuidString).wav")
+			defer { FileManager.default.removeItemIfExists(at: turnURL) }
+			do {
+				try PCM16WAV.data(samples: audio).write(to: turnURL)
+			} catch {
+				logger.error("Notes chunk \(chunk) turn not written: \(error.localizedDescription, privacy: .public)")
+				gap = true
+				break
+			}
+			guard let text = await transcribeWithRetry(turnURL, chunk: chunk) else {
+				gap = true
+				break
+			}
+			let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard !trimmed.isEmpty else { continue }
+			if NotesSpeech.looksLooped(trimmed) {
+				logger.notice("Notes chunk \(chunk) turn dropped: the same words over and over (\(NotesTranscript.wordCount(trimmed)) words)")
+				continue
+			}
+			let seconds = Double(item.turn.speechSamples) / Double(NotesChunker.sampleRate)
+			let speaker: Int
+			if item.isMic, let userID {
+				speaker = userID
+				registry.addSpeech(to: userID, seconds: seconds)
+			} else {
+				speaker = registry.assign(item.turn.embedding, seconds: seconds, neighbour: lastMacSpeaker, allowUser: false)
+				lastMacSpeaker = speaker
+			}
+			if let last = kept.last, last.speaker == speaker {
+				kept[kept.count - 1].text += " " + trimmed
+				if item.turn.overlapping { kept[kept.count - 1].overlapping = true }
+			} else {
+				kept.append(NotesTranscriptTurn(speaker: speaker, text: trimmed, overlapping: item.turn.overlapping))
+			}
+		}
+		logger.notice("Notes chunk \(chunk): mic \(micSamples != nil) mac \(macSamples != nil), \(all.count) turns, speakers \(kept.map { "\($0.speaker)" }.joined(separator: ","), privacy: .public)")
+		let line = gap ? NotesTranscriptLine.gap(chunk: chunk)
+			: (kept.isEmpty ? NotesTranscriptLine(chunk: chunk, text: "") : NotesTranscriptLine(chunk: chunk, turns: kept))
+		await commit(id, chunk: chunk, line: line, registry: gap ? nil : registry, spoke: gap || !kept.isEmpty,
+		             seconds: Double(max(micSamples?.count ?? 0, macSamples?.count ?? 0)) / Double(NotesChunker.sampleRate),
+		             files: [macURL, micURL])
+	}
+
+	/// The tail of a chunk's transcription: speakers, silence watch, transcript commit, then the audio files
+	/// are deleted (the microphone's `.wav`, the wake file, last). A gap moves them to `failed/`.
+	private func commit(_ id: String, chunk: Int, line: NotesTranscriptLine, registry: SpeakerRegistry?, spoke: Bool, seconds: Double, files: [URL]) async {
+		guard sessions[id] != nil else { return }
+		let folder = folder(id)
+		if var registry {
+			if let current = registries[id] { registry.adoptNames(from: current) }
+			if registry != registries[id] {
+				do {
+					try folder.saveSpeakers(registry)
+				} catch {
+					logger.error("Notes speakers of \(id, privacy: .public) not saved: \(error.localizedDescription, privacy: .public)")
+					park(id, error: "The transcript couldn't be saved: \(error.localizedDescription)")
+					return
+				}
+				registries[id] = registry
+			}
+		}
+		if id == capturingID, !silenceReported, silence.record(seconds: seconds, speech: spoke) {
+			silenceReported = true
+			logger.notice("Notes session \(id, privacy: .public): no speech for \(Int(self.silence.silentSeconds)) s, asking to stop")
+			events.yield(.silenceLimitReached)
+		}
+		var line = line
+		line.seconds = seconds
+		var transcript = transcripts[id] ?? folder.transcript.load()
+		transcript.add(line)
+		do {
+			try folder.transcript.commit(transcript)
+		} catch {
+			logger.error("Notes transcript of \(id, privacy: .public) not saved: \(error.localizedDescription, privacy: .public)")
+			park(id, error: "The transcript couldn't be saved: \(error.localizedDescription)")
+			return
+		}
+		transcripts[id] = transcript
+		let fm = FileManager.default
+		if line.isGap {
+			try? fm.createDirectory(at: folder.failedURL, withIntermediateDirectories: true)
+			for file in files where fm.fileExists(atPath: file.path) {
+				let name = file.lastPathComponent
+				try? fm.moveItem(at: file, to: folder.failedURL.appending(component: name))
+			}
+		} else {
+			removeOrKeep(files, id: id, folder: folder)
 		}
 		if Self.footprint() > Self.footprintLimit {
 			logger.notice("Notes footprint over the limit; reloading Cohere")
@@ -713,8 +964,22 @@ actor NotesEngine {
 		let pieces = NotesPrompts.pieces(trims.applied(to: transcript).filter { !NotesSpeech.looksLooped($0.text ?? "") })
 		// Labels only when more than one speaker was heard, so a solo session's notes are written as before.
 		let labels = shownRegistry(id)?.transcriptLabels
-		let model = (hexSettings.notesWriter == .onDevice ? hexSettings.notesLocalModel : hexSettings.notesModel)
-			.trimmingCharacters(in: .whitespaces)
+		let localModel = hexSettings.notesLocalModel.trimmingCharacters(in: .whitespaces)
+		let writer: NotesWriter
+		switch NotesWriterChoice.resolve(
+			setting: hexSettings.notesWriter,
+			privateMode: hexSettings.privateMode,
+			onDeviceDownloaded: LocalLLMModel(rawValue: localModel).map(LocalLLM.isDownloaded) ?? false
+		) {
+		case let .use(chosen): writer = chosen
+		case .blocked:
+			park(id, error: NotesWriterChoice.blockedMessage)
+			return
+		}
+		if writer != hexSettings.notesWriter {
+			logger.notice("Notes for \(id, privacy: .public): private mode is on, writing with the on-device model instead of Ollama")
+		}
+		let model = writer == .onDevice ? localModel : hexSettings.notesModel.trimmingCharacters(in: .whitespaces)
 		let saved = folder.savedParts()
 		var parts: [String] = []
 		progress[id] = NotesProgress(partsDone: saved.filter { $0 <= pieces.count }.count, partsTotal: pieces.count)
@@ -731,7 +996,7 @@ actor NotesEngine {
 					NotesTranscript.text(of: piece, labels: labels), part: number, of: pieces.count,
 					vocabulary: hexSettings.vocabulary, speakerLabels: labels != nil
 				)
-				let text = try await chat(messages, model: model, maxTokens: Self.pieceMaxTokens)
+				let text = try await chat(messages, writer: writer, model: model, maxTokens: Self.pieceMaxTokens)
 				guard sessions[id] != nil else { return }
 				try FileManager.default.createDirectory(at: folder.partsURL, withIntermediateDirectories: true)
 				try text.write(to: folder.partURL(number), atomically: true, encoding: .utf8)
@@ -746,7 +1011,7 @@ actor NotesEngine {
 			case 1: notes = parts[0]
 			default:
 				do {
-					notes = try await chat(NotesPrompts.mergeMessages(parts: parts), model: model, maxTokens: Self.mergeMaxTokens)
+					notes = try await chat(NotesPrompts.mergeMessages(parts: parts), writer: writer, model: model, maxTokens: Self.mergeMaxTokens)
 				} catch {
 					logger.error("Notes merge for \(id, privacy: .public) failed, joining the parts: \(error.localizedDescription, privacy: .public)")
 					notes = NotesPrompts.concatenated(parts: parts)
@@ -781,8 +1046,8 @@ actor NotesEngine {
 	private static let pieceMaxTokens = 4_096
 	private static let mergeMaxTokens = 8_192
 
-	private func chat(_ messages: [ChatMessage], model: String, maxTokens: Int) async throws -> String {
-		if hexSettings.notesWriter == .onDevice {
+	private func chat(_ messages: [ChatMessage], writer: NotesWriter, model: String, maxTokens: Int) async throws -> String {
+		if writer == .onDevice {
 			// In-process like dictation's rewrite. Sampling varies between runs, and now and then the small
 			// model repeats itself until the token cap (seen in the crash test); one more try with repeats
 			// penalised usually finishes.
@@ -853,7 +1118,7 @@ actor NotesEngine {
 			}
 			let plan = NotesRecovery.plan(stage: session.stage, pending: folder.pendingChunks(), transcript: transcript)
 			for chunk in plan.alreadyTranscribed {
-				FileManager.default.removeItemIfExists(at: folder.pendingChunkURL(chunk))
+				removeOrKeep([folder.pendingMacChunkURL(chunk), folder.pendingChunkURL(chunk)], id: id, folder: folder)
 			}
 			if session.stage == .recording {
 				session.endedAt = Self.lastWrite(in: folder) ?? session.startedAt
@@ -1080,7 +1345,7 @@ actor NotesEngine {
 	func nameSpeaker(_ id: String, speaker: Int, name: String, remember: Bool) throws {
 		let folder = folder(id)
 		guard var registry = registry(id) else { throw SpeakerNamingError.notRenamable }
-		try SpeakerNaming.apply(name: name, to: speaker, remember: remember, registry: &registry, store: voiceprints)
+		try SpeakerNaming.apply(name: name, to: speaker, remember: remember, sessionID: id, registry: &registry, store: voiceprints)
 		try folder.saveSpeakers(registry)
 		if registries[id] != nil { registries[id] = registry }
 		logger.notice("Notes session \(id, privacy: .public): speaker \(speaker) named\(registry.speaker(speaker)?.voiceprintID == nil ? "" : ", voice saved", privacy: .public)")
