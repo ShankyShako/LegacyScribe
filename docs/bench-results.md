@@ -177,6 +177,21 @@ The diarizer adds about 0.7 GB while transcribing. The thirds still rise slightl
 
 Flat memory over a 2-hour labelled session is now shown: the long run's peak is 99% of the short one's and its thirds fall. The 10-min peak is 0.6 GB above the 2026-10-16 run on the same feed (2.82 GB); the long run's falling thirds point to Metal freeing lazily rather than a leak, but it hasn't been chased.
 
+## Notes data safety with Mac audio (`tools/notes-crashtest.py --mac --voiceprints`), 2026-12-09
+
+The 1.1.0 two-track build (both tracks kept, echo judged per turn by `NotesEchoFilter`, the worker taking only chunks capture reported complete, a pair cut off between its two renames finished on resume). Feed: the 10-min Q&A recording as the microphone; the Mac track is the same recording rotated by 5 minutes, so the two tracks carry different speech at every moment. Signed Debug build, the user's voiceprint in every root.
+
+| Check | Result |
+|---|---|
+| Reference | 24 chunk pairs, 2,976 words (one track alone gave 1,505: nothing dropped as echo, as expected with different speech on each track) |
+| kill -9 while recording, then relaunch | PASS: 14 chunks, no duplicate and no orphan `.mac.wav` |
+| kill -9 while transcribing | PASS: 24 chunks |
+| kill -9 while writing notes | PASS: 24 chunks |
+| Chunk 4 fails once, chunk 9 twice | PASS: 9 a gap with both files in `failed/`, 4 recovered after a reload, up to 12 chunks queued |
+| Peak footprint while transcribing | **2.47 GB** (thirds 2.40 / 2.47 / 2.44): flat over the 10 minutes; notes 4.23 GB |
+
+Not covered: a real tap (`--mac-tap`), a microphone that hears the Mac (the echo filter's own cases are unit tests), and a 2-hour two-track run.
+
 ## Self-correction rule (`lsbench rewrite`, `tools/lsbench/samples/self-correction.jsonl`), 2026-10-12
 
 P3.5 A1. Thirteen samples: 5 Clean self-corrections ("two, no, make it three", "Anna, sorry, I mean Maria", "fifty actually sixty", "scratch that", "the fourth, wait, no, the fifth"), 5 Clean lookalikes where "no", "actually" or "I mean" replaces nothing, and 3 Prompt self-corrections. Temperature as in the app (the 4B gave identical output across two runs). gpt-oss-120b wasn't run: OmniRoute's key is in the Keychain, which a headless session can't unlock.
