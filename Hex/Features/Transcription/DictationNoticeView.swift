@@ -14,7 +14,7 @@ enum DictationNotice: Equatable {
   /// Recording with Private mode on: nothing will leave the Mac.
   case recordingPrivate(RewriteMode)
   /// A notes session is recording; the pill counts up from its start. `macAudio`: the Mac's audio is recorded too.
-  case notesRecording(since: Date, macAudio: Bool)
+  case notesRecording(since: Date, macAudio: Bool, macBlocked: Bool = false)
   /// The mic heard nothing while the Mac plays: one button adds the Mac's audio (⌃⌥A does the same).
   case macAudioSuggested
   /// The Mac track is being added (the first Mac samples can be a few seconds late).
@@ -96,7 +96,8 @@ enum DictationNotice: Equatable {
   var detail: String? {
     switch self {
     case let .modeChanged(mode): mode.shortcutDescription
-    case .rewriteFellBack, .dictationKept, .recordingIn, .recordingPrivate, .notesRecording, .macAudioSuggested, .macAudioStarting, .macAudioOn, .macAudioOff, .notesEnding, .notesSaved, .notesStoppedSilent, .notesProblem, .notesDictating, .notesDiscarded, .superOn, .superFailed, .superHint, .cancelled, .undoSaved, .undoCopied: nil
+    case .macAudioSuggested: "Records every app on this Mac"
+    case .rewriteFellBack, .dictationKept, .recordingIn, .recordingPrivate, .notesRecording, .macAudioStarting, .macAudioOn, .macAudioOff, .notesEnding, .notesSaved, .notesStoppedSilent, .notesProblem, .notesDictating, .notesDiscarded, .superOn, .superFailed, .superHint, .cancelled, .undoSaved, .undoCopied: nil
     }
   }
 
@@ -105,12 +106,17 @@ enum DictationNotice: Equatable {
 
   /// A notes session whose Mac audio is recorded: the pill carries a speaker glyph.
   var recordsMacAudio: Bool {
-    if case .notesRecording(_, true) = self { true } else { false }
+    if case .notesRecording(_, true, _) = self { true } else { false }
+  }
+
+  /// The Mac track is recorded but blocked or silent: the glyph is an orange slashed speaker.
+  var macAudioBlocked: Bool {
+    if case .notesRecording(_, true, true) = self { true } else { false }
   }
 
   /// Counts up after the title.
   var timerStart: Date? {
-    if case let .notesRecording(since, _) = self { since } else { nil }
+    if case let .notesRecording(since, _, _) = self { since } else { nil }
   }
 
   var tint: Color {
@@ -149,13 +155,25 @@ struct DictationNoticeView: View {
       Image(systemName: notice.systemImage)
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(notice.tint)
-      Text(notice.title)
-        .font(.system(size: 12, weight: .medium))
-        .foregroundStyle(.white)
-      if let detail = notice.detail {
-        Text(detail)
-          .font(.system(size: 11, weight: .regular).monospacedDigit())
-          .foregroundStyle(.white.opacity(0.55))
+      if notice == .macAudioSuggested, let detail = notice.detail {
+        // Two lines: the title, then what the button would record.
+        VStack(alignment: .leading, spacing: 1) {
+          Text(notice.title)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white)
+          Text(detail)
+            .font(.system(size: 11, weight: .regular))
+            .foregroundStyle(.white.opacity(0.55))
+        }
+      } else {
+        Text(notice.title)
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(.white)
+        if let detail = notice.detail {
+          Text(detail)
+            .font(.system(size: 11, weight: .regular).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.55))
+        }
       }
       if let start = notice.timerStart {
         Text(start, style: .timer)
@@ -164,11 +182,11 @@ struct DictationNoticeView: View {
       }
       // Stays up for the whole session while the Mac's audio is recorded (mock-up A1, 2026-12-09).
       if notice.recordsMacAudio {
-        Image(systemName: "speaker.wave.2.fill")
+        Image(systemName: notice.macAudioBlocked ? "speaker.slash.fill" : "speaker.wave.2.fill")
           .font(.system(size: 10, weight: .semibold))
-          .foregroundStyle(Color.teal)
-          .accessibilityLabel("Recording Mac audio")
-          .help("Recording Mac audio (⌃⌥A turns it off)")
+          .foregroundStyle(notice.macAudioBlocked ? Color.orange : Color.teal)
+          .accessibilityLabel(notice.macAudioBlocked ? "Mac audio isn't coming through" : "Recording Mac audio")
+          .help(notice.macAudioBlocked ? "No sound from the Mac (⌃⌥A turns it off)" : "Recording Mac audio (⌃⌥A turns it off)")
       }
       if notice == .cancelled, let onUndo {
         Button(action: onUndo) {

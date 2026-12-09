@@ -339,6 +339,14 @@ final class NotesCaptureController: @unchecked Sendable {
 				guard let self else { return }
 				queue.async { self.onMacState(afterSound ? .silent : .blocked) }
 			},
+			onUnblocked: { [weak self] kind in
+				guard let self else { return }
+				queue.async {
+					guard !self.stopped else { return }
+					// `.on` again: the reducer clears the blocked flag; it shows no notice unless the Mac track is being added.
+					self.onMacState(.on(self.resolved(kind)))
+				}
+			},
 			onFailed: { [weak self] message in
 				guard let self else { return }
 				queue.async {

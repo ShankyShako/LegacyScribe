@@ -147,6 +147,8 @@ final class MacAudioTap: @unchecked Sendable {
 	private let onOutputChanged: @Sendable (OutputKind) -> Void
 	/// Only zeros while another app plays; true when a tap on this Mac has delivered sound before.
 	private let onBlocked: @Sendable (Bool) -> Void
+	/// Real sound arrived after `onBlocked` fired (the call unmuted, the permission was granted).
+	private let onUnblocked: @Sendable (OutputKind) -> Void
 	private let onFailed: @Sendable (String) -> Void
 	private let logger = HexLog.notes
 
@@ -182,6 +184,7 @@ final class MacAudioTap: @unchecked Sendable {
 		onStarted: @escaping @Sendable (OutputKind) -> Void = { _ in },
 		onOutputChanged: @escaping @Sendable (OutputKind) -> Void = { _ in },
 		onBlocked: @escaping @Sendable (Bool) -> Void = { _ in },
+		onUnblocked: @escaping @Sendable (OutputKind) -> Void = { _ in },
 		onFailed: @escaping @Sendable (String) -> Void = { _ in }
 	) {
 		self.onSamples = onSamples
@@ -189,6 +192,7 @@ final class MacAudioTap: @unchecked Sendable {
 		self.onStarted = onStarted
 		self.onOutputChanged = onOutputChanged
 		self.onBlocked = onBlocked
+		self.onUnblocked = onUnblocked
 		self.onFailed = onFailed
 	}
 
@@ -315,7 +319,7 @@ final class MacAudioTap: @unchecked Sendable {
 		let inputBufferSkip = max(0, Self.inputBufferCount(aggregate) - tapBuffers)
 		if inputBufferSkip > 0 { logger.notice("Mac audio skips \(inputBufferSkip) output-device input buffers") }
 
-		let state = IOState(format: format, inputBufferSkip: inputBufferSkip, onSamples: onSamples, onLevel: onLevel) { [weak self] seconds in self?.zerosOnly(seconds: seconds) }
+		let state = IOState(format: format, inputBufferSkip: inputBufferSkip, onSamples: onSamples, onLevel: onLevel, onZeros: { [weak self] seconds in self?.zerosOnly(seconds: seconds) }, onSound: { [weak self] in self?.soundReturned() })
 		var proc: AudioDeviceIOProcID?
 		status = AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, ioQueue) { _, input, inputTime, _, _ in
 			state.process(input, host: inputTime.pointee.mHostTime)
@@ -398,6 +402,20 @@ final class MacAudioTap: @unchecked Sendable {
 		onBlocked(confirmed)
 	}
 
+	/// Sound after a reported block: the report is cleared (zeros can be reported again) and the pill's blocked
+	/// state goes. Called on the IOProc queue, so the callback hops off it.
+	private func soundReturned() {
+		let wasBlocked = flags.withLock { () -> Bool in
+			defer { blockedFired = false }
+			return blockedFired
+		}
+		guard wasBlocked else { return }
+		queue.async { [self] in
+			guard !isStopRequested else { return }
+			onUnblocked(CoreAudioProps.outputKind(of: outputDevice))
+		}
+	}
+
 	// MARK: - IOProc
 
 	/// Everything the IOProc touches, kept off the tap object so a rebuild gets fresh state (the sample rate
@@ -414,13 +432,15 @@ final class MacAudioTap: @unchecked Sendable {
 		private let onLevel: @Sendable (Float) -> Void
 		/// Called every 10 s of unbroken zeros with how long they have lasted.
 		private let onZeros: @Sendable (Double) -> Void
+		/// Called when sound arrives after at least one `onZeros` report.
+		private let onSound: @Sendable () -> Void
 		private var zeroChecked: Double = 0
 		private var levelSum: Double = 0
 		private var levelCount = 0
 		private var zeroFrames = 0
 		private var firstDelivered = false
 
-		init(format: AudioStreamBasicDescription, inputBufferSkip: Int, onSamples: @escaping SamplesHandler, onLevel: @escaping @Sendable (Float) -> Void, onZeros: @escaping @Sendable (Double) -> Void) {
+		init(format: AudioStreamBasicDescription, inputBufferSkip: Int, onSamples: @escaping SamplesHandler, onLevel: @escaping @Sendable (Float) -> Void, onZeros: @escaping @Sendable (Double) -> Void, onSound: @escaping @Sendable () -> Void) {
 			self.inputBufferSkip = inputBufferSkip
 			channels = max(1, Int(format.mChannelsPerFrame))
 			nonInterleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
@@ -430,6 +450,7 @@ final class MacAudioTap: @unchecked Sendable {
 			self.onSamples = onSamples
 			self.onLevel = onLevel
 			self.onZeros = onZeros
+			self.onSound = onSound
 		}
 
 		func process(_ data: UnsafePointer<AudioBufferList>, host: UInt64) {
@@ -444,6 +465,7 @@ final class MacAudioTap: @unchecked Sendable {
 					onZeros(seconds)
 				}
 			} else {
+				if zeroChecked > 0 { onSound() }
 				zeroFrames = 0
 				zeroChecked = 0
 				if !MacAudioTap.confirmed { MacAudioTap.confirmed = true }

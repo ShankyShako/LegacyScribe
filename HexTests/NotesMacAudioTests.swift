@@ -91,6 +91,7 @@ final class NotesMacAudioTests: XCTestCase {
     await store.send(.macAudio(.state(.silent)))
     XCTAssertEqual(store.state.notice?.notice, .notesProblem(TranscriptionFeature.macAudioSilentMessage))
     XCTAssertEqual(store.state.notesRecording?.source, .microphoneAndMac)
+    XCTAssertEqual(store.state.notesRecording?.macBlocked, true)
     await store.finish()
     XCTAssertTrue(calls.value.isEmpty)
   }
@@ -105,8 +106,30 @@ final class NotesMacAudioTests: XCTestCase {
     XCTAssertEqual(store.state.notice?.notice, .notesProblem(TranscriptionFeature.macAudioBlockedMessage))
     XCTAssertTrue(TranscriptionFeature.macAudioBlockedMessage.contains("Screen & System Audio Recording"))
     XCTAssertEqual(store.state.notesRecording?.source, .microphoneAndMac)
+    XCTAssertEqual(store.state.notesRecording?.macBlocked, true)
     await store.finish()
     XCTAssertTrue(calls.value.isEmpty)
+  }
+
+  /// Sound returning (the tap reports `.on` again) or an output change clears the blocked glyph.
+  func testBlockedClearsWhenSoundReturnsOrTheOutputChanges() async {
+    let store = makeStore(source: .microphoneAndMac, calls: .init([]))
+
+    await store.send(.macAudio(.state(.blocked)))
+    XCTAssertEqual(store.state.notesRecording?.macBlocked, true)
+    await store.send(.macAudio(.state(.on(.headphones))))
+    XCTAssertEqual(store.state.notesRecording?.macBlocked, false)
+    await store.send(.macAudio(.state(.silent)))
+    XCTAssertEqual(store.state.notesRecording?.macBlocked, true)
+    await store.send(.macAudio(.state(.outputChanged(.speakers))))
+    XCTAssertEqual(store.state.notesRecording?.macBlocked, false)
+    await store.finish()
+  }
+
+  func testBlockedGlyphAndSuggestionDetail() {
+    XCTAssertTrue(DictationNotice.notesRecording(since: .now, macAudio: true, macBlocked: true).macAudioBlocked)
+    XCTAssertFalse(DictationNotice.notesRecording(since: .now, macAudio: true).macAudioBlocked)
+    XCTAssertEqual(DictationNotice.macAudioSuggested.detail, "Records every app on this Mac")
   }
 
   /// The tap died in a mic + Mac session: the mic keeps recording and Mac audio can be added again.

@@ -6,6 +6,9 @@ import SwiftUI
 struct NotesSectionView: View {
 	@Bindable var store: StoreOf<SettingsFeature>
 	@Dependency(\.notes) private var notes
+	/// The last Mac-audio probe's result; nil until a probe ran in this view (a probe starts a tap, so never on
+	/// appear) or when nothing else was playing, so silence couldn't tell.
+	@State private var macAudioAllowed: Bool?
 
 	var body: some View {
 		Section {
@@ -37,6 +40,26 @@ struct NotesSectionView: View {
 						.pickerStyle(.menu)
 						.fixedSize()
 					}
+					if let allowed = macAudioAllowed {
+						if allowed {
+							Label {
+								Text("Mac audio allowed").foregroundStyle(.secondary)
+							} icon: {
+								Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+							}
+							.font(.callout)
+						} else {
+							Label {
+								HStack(spacing: 0) {
+									Text("Not allowed · ").foregroundStyle(.secondary)
+									Link("Open Privacy & Security", destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture")!)
+								}
+							} icon: {
+								Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+							}
+							.font(.callout)
+						}
+					}
 					Text("Mac audio records every app, not just the call, and labels everyone your microphone hears “You”. For a meeting in the room, choose Microphone. Tell people you're taking notes.")
 						.settingsCaption()
 				}
@@ -66,7 +89,14 @@ struct NotesSectionView: View {
 	/// prompt appears here and not in the middle of a meeting. The tap plays nothing and keeps nothing.
 	private func choose(_ source: NotesRecordSource) {
 		store.$hexSettings.withLock { $0.notesRecordSource = source }
-		guard source.hasMac else { return }
-		Task { [notes] in _ = await notes.probeMacAudio() }
+		guard source.hasMac else {
+			macAudioAllowed = nil
+			return
+		}
+		Task { [notes] in
+			let allowed = await notes.probeMacAudio()
+			// The user may have switched back to Microphone during the probe.
+			macAudioAllowed = store.hexSettings.notesRecordSource.hasMac ? allowed : nil
+		}
 	}
 }

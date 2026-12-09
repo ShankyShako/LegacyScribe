@@ -811,6 +811,7 @@ private extension TranscriptionFeature {
       case .starting:
         return .none
       case .off:
+        state.notesRecording?.macBlocked = false
         // The Mac track was turned off: clear any pending "Adding Mac audio…" notice.
         guard session.addingMac else { return .none }
         state.notesRecording?.addingMac = false
@@ -820,12 +821,14 @@ private extension TranscriptionFeature {
       case let .on(kind):
         // Both tracks are kept on any output; echo on speakers is dropped per turn (`NotesEchoFilter`).
         state.notesRecording?.output = kind
+        state.notesRecording?.macBlocked = false
         let adding = session.addingMac
         state.notesRecording?.addingMac = false
         if adding { state.showNotice(.macAudioOn) }
         return .none
       case let .outputChanged(kind):
         state.notesRecording?.output = kind
+        state.notesRecording?.macBlocked = false
         return .none
       case let .failed(message):
         state.notesRecording?.addingMac = false
@@ -841,6 +844,7 @@ private extension TranscriptionFeature {
         state.showNotice(.notesProblem(message))
         return .none
       case .silent:
+        state.notesRecording?.macBlocked = true
         state.notesRecording?.addingMac = false
         state.showNotice(.notesProblem(Self.macAudioSilentMessage))
         return .none
@@ -848,6 +852,7 @@ private extension TranscriptionFeature {
         // Zeros while another app plays: the permission may be missing or revoked, or the call is just quiet
         // (a muted call keeps the output running). Said, but the Mac track keeps recording, so a quiet start
         // or a permission granted after the prompt loses nothing; a track of zeros costs only silent chunks.
+        state.notesRecording?.macBlocked = true
         state.notesRecording?.addingMac = false
         state.showNotice(.notesProblem(Self.macAudioBlockedMessage))
         return .none
@@ -898,6 +903,9 @@ struct NotesRecording: Equatable {
   var output: OutputKind = .unknown
   /// The user asked for the Mac track and its first samples haven't arrived: its notice is "Adding Mac audio…".
   var addingMac = false
+  /// The Mac track is blocked or silent (no sound arrived): the pill's glyph is an orange slashed speaker
+  /// until sound returns, the track is turned off or the output changes.
+  var macBlocked = false
   /// The pill or ⌃⌥A was used: no more "Nothing on the mic" this session.
   var suggestionsDismissed = false
   /// A stop that came while the session was still starting.
@@ -1964,7 +1972,7 @@ struct TranscriptionView: View {
   private var visibleNotice: DictationNotice? {
     if let notice { return notice }
     if store.superActive { return .superOn }
-    if let notes = store.notesRecording { return .notesRecording(since: notes.startedAt, macAudio: notes.source.hasMac) }
+    if let notes = store.notesRecording { return .notesRecording(since: notes.startedAt, macAudio: notes.source.hasMac, macBlocked: notes.macBlocked) }
     // Undo waits out a new dictation and comes back after it.
     if store.cancelled != nil, !store.isRecording, !store.isProcessing { return .cancelled }
     guard store.isRecording else { return nil }

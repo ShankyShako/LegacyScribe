@@ -104,6 +104,34 @@ struct SpeakerNamingTests {
 		#expect(later.label(id) == "Dr. Priya Lee")
 	}
 
+	/// "Same person, new name": a recognised speaker given a name that isn't near the stored one renames the
+	/// stored person (default: a correction, which leaves the stored person alone).
+	@Test
+	func forcedRenameRenamesTheStoredPersonAndACorrectionDoesNot() throws {
+		func recognised(_ store: VoiceprintStore) throws -> (SpeakerRegistry, Int) {
+			try store.save(Self.person("person-lee", "Dr. Lee", axis: 1, seconds: 300))
+			var registry = SpeakerRegistry(voiceprints: store.all())
+			let id = registry.assign(Vectors.axis(1), seconds: 10)
+			return (registry, id)
+		}
+		let forcedStore = VoiceprintStoreTests.temporaryStore()
+		defer { try? FileManager.default.removeItem(at: forcedStore.directory) }
+		var (forced, id) = try recognised(forcedStore)
+		#expect(!SpeakerNaming.isSameName("Dr. Lee", "Jordan"))
+		try SpeakerNaming.apply(name: "Jordan", to: id, remember: true, forceRename: true, sessionID: "s1", registry: &forced, store: forcedStore)
+		#expect(forcedStore.all().map(\.id) == ["person-lee"])
+		#expect(forcedStore.load("person-lee")?.name == "Jordan")
+		#expect(forced.speaker(id)?.voiceprintID == "person-lee")
+		#expect(forced.label(id) == "Jordan")
+
+		let correctedStore = VoiceprintStoreTests.temporaryStore()
+		defer { try? FileManager.default.removeItem(at: correctedStore.directory) }
+		var (corrected, otherID) = try recognised(correctedStore)
+		try SpeakerNaming.apply(name: "Jordan", to: otherID, remember: true, sessionID: "s1", registry: &corrected, store: correctedStore)
+		#expect(correctedStore.load("person-lee")?.name == "Dr. Lee")
+		#expect(corrected.speaker(otherID)?.voiceprintID != "person-lee")
+	}
+
 	@Test
 	func namingSomeoneAlreadyStoredMergesWeightedBySeconds() throws {
 		let store = VoiceprintStoreTests.temporaryStore()

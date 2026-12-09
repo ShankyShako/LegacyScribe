@@ -87,11 +87,15 @@ public enum SpeakerNaming {
 /// - Named "Me" or "You": shown as the user; a stored person it was matched to loses this speaker's sample
 ///   and stops claiming its turns, as in a correction.
 	///
+	/// - `forceRename`: the user said it is the same person under a new name, so a recognised speaker's stored
+	///   person is renamed even when the name isn't near the old one (the popover's "Same person, new name").
+	///
 	/// Voiceprints are written before the caller saves the registry.
 	public static func apply(
 		name rawName: String,
 		to speakerID: Int,
 		remember: Bool,
+		forceRename: Bool = false,
 		sessionID: String,
 		registry: inout SpeakerRegistry,
 		store: VoiceprintStore,
@@ -146,7 +150,7 @@ public enum SpeakerNaming {
 		}
 
 		if let linked {
-			if isSameName(linked.name, name) {
+			if forceRename || isSameName(linked.name, name) {
 				// A true rename. Onto another stored person's name: the two become one.
 				var renamed = linked
 				renamed.name = name

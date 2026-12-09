@@ -35,8 +35,8 @@ final class NotesSpeakerNamingSnapshotTests: XCTestCase {
 
 	func testChipsAndNamingPopoverRender() throws {
 		let before = Self.paragraphs(other: ("Speaker 2", false, false))
-		let transcript = NotesSpeakerTranscript(paragraphs: before, onName: { _, _, _ in })
-		let popover = NotesSpeakerNamingForm(paragraph: before[0], onSave: { _, _ in }, onCancel: {})
+		let transcript = NotesSpeakerTranscript(paragraphs: before, onName: { _, _, _, _ in })
+		let popover = NotesSpeakerNamingForm(paragraph: before[0], onSave: { _, _, _ in }, onCancel: {})
 		try render(
 			ZStack(alignment: .topLeading) {
 				transcript
@@ -47,10 +47,10 @@ final class NotesSpeakerNamingSnapshotTests: XCTestCase {
 			.frame(width: 640, height: 300, alignment: .topLeading),
 			"before"
 		)
-		try render(NotesSpeakerTranscript(paragraphs: Self.paragraphs(other: ("Dr. Lee", false, true)), onName: { _, _, _ in }), "after")
-		try render(NotesSpeakerTranscript(paragraphs: Self.paragraphs(other: ("Dr. Lee", true, false)), onName: { _, _, _ in }), "later")
+		try render(NotesSpeakerTranscript(paragraphs: Self.paragraphs(other: ("Dr. Lee", false, true)), onName: { _, _, _, _ in }), "after")
+		try render(NotesSpeakerTranscript(paragraphs: Self.paragraphs(other: ("Dr. Lee", true, false)), onName: { _, _, _, _ in }), "later")
 		try render(
-			NotesSpeakerNamingForm(paragraph: Self.paragraphs(other: ("Dr. Lee", true, false))[0], onSave: { _, _ in }, onCancel: {}),
+			NotesSpeakerNamingForm(paragraph: Self.paragraphs(other: ("Dr. Lee", true, false))[0], onSave: { _, _, _ in }, onCancel: {}),
 			"rename-recognised"
 		)
 	}

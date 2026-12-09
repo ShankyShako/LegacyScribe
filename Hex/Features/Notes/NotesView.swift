@@ -205,8 +205,8 @@ struct NotesSessionDetail: View {
 								showsChips: content.speakerCount > 1 && !content.speakerParagraphs.isEmpty,
 								trimming: store.trimming,
 								selection: store.trimSelection,
-								onName: { speaker, name, remember in
-									store.send(.nameSpeaker(speaker: speaker, name: name, remember: remember))
+								onName: { speaker, name, remember, forceRename in
+									store.send(.nameSpeaker(speaker: speaker, name: name, remember: remember, forceRename: forceRename))
 								},
 								onBringBack: { store.send(.bringBack($0)) },
 								onSelect: { store.send(.selectSentences(from: $0, to: $1)) },
@@ -685,7 +685,7 @@ struct NotesSpeakerTranscript: View {
 	var trimming = false
 	var selection: NotesFeature.TrimSelection?
 	/// Save in the naming popover: speaker, name, remember the voice. Nil: chips can't be clicked.
-	var onName: ((Int, String, Bool) -> Void)?
+	var onName: ((Int, String, Bool, Bool) -> Void)?
 	var onBringBack: ((Int) -> Void)?
 	var onSelect: ((NotesTrimPoint, NotesTrimPoint) -> Void)?
 	var onExtend: ((NotesTrimPoint) -> Void)?
@@ -700,7 +700,7 @@ struct NotesSpeakerTranscript: View {
 
 	/// One row per paragraph, each a single sentence-less block: the labelled transcript as it was drawn
 	/// before trimming.
-	init(paragraphs: [NotesSpeakerParagraph], onName: ((Int, String, Bool) -> Void)? = nil) {
+	init(paragraphs: [NotesSpeakerParagraph], onName: ((Int, String, Bool, Bool) -> Void)? = nil) {
 		blocks = paragraphs.enumerated().map { index, paragraph in
 			.text(TextBlock(
 				sentences: [NotesSentenceItem(
@@ -716,7 +716,7 @@ struct NotesSpeakerTranscript: View {
 
 	init(
 		items: [NotesSentenceItem], trims: [NotesTrimRow], showsChips: Bool, trimming: Bool = false,
-		selection: NotesFeature.TrimSelection? = nil, onName: ((Int, String, Bool) -> Void)? = nil,
+		selection: NotesFeature.TrimSelection? = nil, onName: ((Int, String, Bool, Bool) -> Void)? = nil,
 		onBringBack: ((Int) -> Void)? = nil, onSelect: ((NotesTrimPoint, NotesTrimPoint) -> Void)? = nil,
 		onExtend: ((NotesTrimPoint) -> Void)? = nil, autoscroll: ((CGFloat) -> CGFloat)? = nil
 	) {
@@ -884,7 +884,7 @@ struct NotesSpeakerTranscript: View {
 		var blocks: [Block]
 		var showsChips: Bool
 		var trimming: Bool
-		var onName: ((Int, String, Bool) -> Void)?
+		var onName: ((Int, String, Bool, Bool) -> Void)?
 		var onBringBack: ((Int) -> Void)?
 		/// The row whose chip has the naming popover open.
 		@State private var namingRow: Int?
@@ -990,9 +990,9 @@ struct NotesSpeakerTranscript: View {
 					isPresented: Binding(get: { namingRow == index }, set: { if !$0 { namingRow = nil } }),
 					arrowEdge: .bottom
 				) {
-					NotesSpeakerNamingForm(paragraph: paragraph) { name, remember in
+					NotesSpeakerNamingForm(paragraph: paragraph) { name, remember, forceRename in
 						namingRow = nil
-						onName(speaker, name, remember)
+						onName(speaker, name, remember, forceRename)
 					} onCancel: {
 						namingRow = nil
 					}
@@ -1301,13 +1301,16 @@ struct NotesTrimStrip: View {
 /// and Save. A voice that is already saved has no box: renaming it renames the saved voice too.
 struct NotesSpeakerNamingForm: View {
 	var paragraph: NotesSpeakerParagraph
-	var onSave: (String, Bool) -> Void
+	var onSave: (String, Bool, Bool) -> Void
 	var onCancel: () -> Void
 	@State private var name: String
 	@State private var remember = true
+	/// "Same person, new name" (true) or "Someone else" (false), asked only when a saved voice gets a name that
+	/// isn't near its saved one.
+	@State private var samePerson = false
 	@FocusState private var nameFocused: Bool
 
-	init(paragraph: NotesSpeakerParagraph, onSave: @escaping (String, Bool) -> Void, onCancel: @escaping () -> Void) {
+	init(paragraph: NotesSpeakerParagraph, onSave: @escaping (String, Bool, Bool) -> Void, onCancel: @escaping () -> Void) {
 		self.paragraph = paragraph
 		self.onSave = onSave
 		self.onCancel = onCancel
@@ -1318,6 +1321,14 @@ struct NotesSpeakerNamingForm: View {
 
 	private var voiceKnown: Bool { paragraph.recognised || paragraph.voiceSaved }
 	private var cleaned: String? { SpeakerNaming.cleaned(name) }
+	/// The recognised speaker's saved name (its chip shows it).
+	private var savedName: String? { voiceKnown ? paragraph.label : nil }
+	/// A saved voice given a name that isn't near its saved one: renaming the person and correcting a wrong
+	/// match both fit, so the user says which.
+	private var asksWhichPerson: Bool {
+		guard let savedName, let cleaned, !SpeakerRegistry.isSelfName(cleaned) else { return false }
+		return !SpeakerNaming.isSameName(savedName, cleaned)
+	}
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: 10) {
@@ -1333,10 +1344,23 @@ struct NotesSpeakerNamingForm: View {
 				.focused($nameFocused)
 				.onSubmit(save)
 			if voiceKnown {
-				Text("This voice is saved on this Mac, so the new name is used in future sessions too.")
-					.font(.callout)
-					.foregroundStyle(.secondary)
-					.fixedSize(horizontal: false, vertical: true)
+				if asksWhichPerson, let savedName {
+					Text("This voice is saved as \u{201C}\(savedName)\u{201D}.")
+						.font(.callout)
+						.foregroundStyle(.secondary)
+						.fixedSize(horizontal: false, vertical: true)
+					Picker("", selection: $samePerson) {
+						Text("Same person, new name").tag(true)
+						Text("Someone else").tag(false)
+					}
+					.pickerStyle(.radioGroup)
+					.labelsHidden()
+				} else {
+					Text("This voice is saved on this Mac, so the new name is used in future sessions too.")
+						.font(.callout)
+						.foregroundStyle(.secondary)
+						.fixedSize(horizontal: false, vertical: true)
+				}
 			} else {
 				Toggle("Recognise this voice in future sessions", isOn: $remember)
 					.toggleStyle(.checkbox)
@@ -1357,7 +1381,7 @@ struct NotesSpeakerNamingForm: View {
 
 	private func save() {
 		guard cleaned != nil else { return }
-		onSave(name, voiceKnown || remember)
+		onSave(name, voiceKnown || remember, asksWhichPerson && samePerson)
 	}
 
 	/// "5 min 40 s", "40 s".

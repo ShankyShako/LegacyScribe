@@ -145,7 +145,9 @@ struct NotesClient {
 	var setMacAudio: @Sendable (_ on: Bool) async -> Void
 	/// Settings: a short tap that hears the Mac so the permission prompt comes there, not mid-meeting. Plays
 	/// nothing; true when sound was heard. Runs a tap only, nothing is recorded or stored.
-	var probeMacAudio: @Sendable () async -> Bool = { false }
+	/// True: the tap heard the Mac. False: only zeros while another app plays (permission missing, or a muted
+	/// call). Nil: nothing else is playing, so silence says nothing about the permission.
+	var probeMacAudio: @Sendable () async -> Bool? = { nil }
 	var meters: @Sendable () -> AsyncStream<Meter> = { AsyncStream { $0.finish() } }
 	/// Picks up sessions a quit or crash left unfinished.
 	var resumeUnfinished: @Sendable () async -> Void
@@ -171,7 +173,7 @@ struct NotesClient {
 	var deleteVoiceprint: @Sendable () async throws -> Void
 	/// Names a speaker of a session (`SpeakerNaming`): stored in its `speakers.json`; with `remember`, the
 	/// voice is saved so later sessions recognise it.
-	var nameSpeaker: @Sendable (_ id: String, _ speaker: Int, _ name: String, _ remember: Bool) async throws -> Void
+	var nameSpeaker: @Sendable (_ id: String, _ speaker: Int, _ name: String, _ remember: Bool, _ forceRename: Bool) async throws -> Void
 	/// Other people's voiceprints, named in notes transcripts.
 	var rememberedVoices: @Sendable () async -> [Voiceprint] = { [] }
 	/// Forgets one of them. Transcripts keep the name.
@@ -188,7 +190,10 @@ extension NotesClient: DependencyKey {
 			events: { engine.events.subscribe() },
 			macAudioEvents: { engine.macEvents.subscribe() },
 			setMacAudio: { await engine.setMacAudio($0) },
-			probeMacAudio: { await MacAudioTap.probe(seconds: 1) },
+			probeMacAudio: {
+				if await MacAudioTap.probe(seconds: 1) { return true }
+				return MacAudioTap.otherProcessesRunningOutput().isEmpty ? nil : false
+			},
 			meters: { engine.meters.subscribe() },
 			resumeUnfinished: { await engine.resumeUnfinished() },
 			retryNotes: { await engine.retryNotes($0) },
@@ -201,7 +206,7 @@ extension NotesClient: DependencyKey {
 			enrolVoiceprint: { try await engine.enrolVoiceprint(history: $0, progress: $1) },
 			voiceprint: { await engine.voiceprint() },
 			deleteVoiceprint: { try await engine.deleteVoiceprint() },
-			nameSpeaker: { try await engine.nameSpeaker($0, speaker: $1, name: $2, remember: $3) },
+			nameSpeaker: { try await engine.nameSpeaker($0, speaker: $1, name: $2, remember: $3, forceRename: $4) },
 			rememberedVoices: { await engine.rememberedVoices() },
 			forgetRememberedVoice: { try await engine.forgetRememberedVoice($0) }
 		)
@@ -1411,10 +1416,10 @@ actor NotesEngine {
 
 	// MARK: - Speaker names
 
-	func nameSpeaker(_ id: String, speaker: Int, name: String, remember: Bool) throws {
+	func nameSpeaker(_ id: String, speaker: Int, name: String, remember: Bool, forceRename: Bool) throws {
 		let folder = folder(id)
 		guard var registry = registry(id) else { throw SpeakerNamingError.notRenamable }
-		try SpeakerNaming.apply(name: name, to: speaker, remember: remember, sessionID: id, registry: &registry, store: voiceprints)
+		try SpeakerNaming.apply(name: name, to: speaker, remember: remember, forceRename: forceRename, sessionID: id, registry: &registry, store: voiceprints)
 		try folder.saveSpeakers(registry)
 		if registries[id] != nil { registries[id] = registry }
 		logger.notice("Notes session \(id, privacy: .public): speaker \(speaker) named\(registry.speaker(speaker)?.voiceprintID == nil ? "" : ", voice saved", privacy: .public)")

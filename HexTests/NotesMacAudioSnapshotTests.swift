@@ -22,6 +22,7 @@ final class NotesMacAudioSnapshotTests: XCTestCase {
       DictationNoticeView(notice: .macAudioOff)
       DictationNoticeView(notice: .notesProblem(TranscriptionFeature.macAudioBlockedMessage))
       DictationNoticeView(notice: .notesRecording(since: .now.addingTimeInterval(-134), macAudio: true))
+      DictationNoticeView(notice: .notesRecording(since: .now.addingTimeInterval(-134), macAudio: true, macBlocked: true))
     }
     .padding(24)
     .frame(width: 760)

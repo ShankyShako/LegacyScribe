@@ -102,7 +102,7 @@ struct NotesFeature {
 		case voiceLearningFailed(String)
 		case requestForgetVoice
 		case confirmForgetVoice
-		case nameSpeaker(speaker: Int, name: String, remember: Bool)
+		case nameSpeaker(speaker: Int, name: String, remember: Bool, forceRename: Bool)
 		case speakerNamingFailed(String)
 		case rememberedVoicesLoaded([Voiceprint])
 		case requestForgetPerson(String)
@@ -336,12 +336,12 @@ struct NotesFeature {
 					await send(.voiceprintLoaded(await notes.voiceprint()))
 				}
 
-			case let .nameSpeaker(speaker, name, remember):
+			case let .nameSpeaker(speaker, name, remember, forceRename):
 				guard let id = state.selectedID else { return .none }
 				state.speakerNameError = nil
 				return .run { send in
 					do {
-						try await notes.nameSpeaker(id, speaker, name, remember)
+						try await notes.nameSpeaker(id, speaker, name, remember, forceRename)
 					} catch {
 						HexLog.notes.error("Naming a speaker failed: \(error.localizedDescription, privacy: .public)")
 						await send(.speakerNamingFailed(error.localizedDescription))
