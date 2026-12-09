@@ -39,17 +39,6 @@ struct MacAudioTests {
 		#expect(back.recordSource == .microphoneAndMac)
 	}
 
-	@Test
-	func effectiveSource() {
-		#expect(NotesRecordSource.microphoneAndMac.effective(output: .speakers) == .macOnly)
-		#expect(NotesRecordSource.microphoneAndMac.effective(output: .headphones) == .microphoneAndMac)
-		#expect(NotesRecordSource.microphoneAndMac.effective(output: .unknown) == .microphoneAndMac)
-		for output in [OutputKind.headphones, .speakers, .unknown] {
-			#expect(NotesRecordSource.microphone.effective(output: output) == .microphone)
-			#expect(NotesRecordSource.macOnly.effective(output: output) == .macOnly)
-		}
-	}
-
 	// MARK: Chunker
 
 	@Test
@@ -157,6 +146,47 @@ struct MacAudioTests {
 		watch.outputBecameHeadphones()
 		let fired10 = watch.record(seconds: 500, speech: false)
 		#expect(!fired10)
+	}
+
+	@Test
+	func aQuietStretchWithTheMacSilentChecksAgainNextChunk() {
+		var watch = MacAudioSuggestionWatch()
+		let first = watch.record(seconds: 25, speech: false)
+		#expect(first)
+		// The Mac wasn't playing: nothing was offered, so the stretch is re-armed.
+		watch.macWasNotPlaying()
+		let again = watch.record(seconds: 25, speech: false)
+		#expect(again)
+		// This time it was offered: once per stretch again.
+		let third = watch.record(seconds: 25, speech: false)
+		#expect(!third)
+		// Speech still resets to the later wait.
+		_ = watch.record(seconds: 5, speech: true)
+		watch.macWasNotPlaying()
+		let afterSpeech = watch.record(seconds: 30, speech: false)
+		#expect(!afterSpeech)
+	}
+
+	@Test
+	func zerosAreReportedSoonerBeforeAnySoundWasHeard() {
+		#expect(!MacAudioZeros.shouldReport(zeroSeconds: 9, everDeliveredSound: false))
+		#expect(MacAudioZeros.shouldReport(zeroSeconds: 10, everDeliveredSound: false))
+		// Once a tap has heard sound, a revoked permission is still caught, after a minute.
+		#expect(!MacAudioZeros.shouldReport(zeroSeconds: 10, everDeliveredSound: true))
+		#expect(!MacAudioZeros.shouldReport(zeroSeconds: 50, everDeliveredSound: true))
+		#expect(MacAudioZeros.shouldReport(zeroSeconds: 60, everDeliveredSound: true))
+	}
+
+	@Test
+	func liveCaptureTakesOnlyPublishedChunks() {
+		// Capture runs: 3's Mac file is in place, its mic file not yet, so it isn't reported.
+		#expect(NotesSessionFolder.nextChunk(pending: [3], published: [0, 1, 2]) == nil)
+		#expect(NotesSessionFolder.nextChunk(pending: [3, 4], published: [4]) == 4)
+		#expect(NotesSessionFolder.nextChunk(pending: [2, 3], published: [2, 3]) == 2)
+		#expect(NotesSessionFolder.nextChunk(pending: [], published: [1]) == nil)
+		// No capture (stopped, or crash recovery): everything present.
+		#expect(NotesSessionFolder.nextChunk(pending: [3, 5], published: nil) == 3)
+		#expect(NotesSessionFolder.nextChunk(pending: [], published: nil) == nil)
 	}
 
 	@Test

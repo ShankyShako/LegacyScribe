@@ -168,6 +168,15 @@ public struct NotesSessionFolder: Sendable {
 		Self.indices(in: pendingURL, parse: Self.chunkIndex(fromName:))
 	}
 
+	/// The chunk to transcribe next. A chunk of two tracks is two files renamed into `pending/` one after the
+	/// other, so while capture runs only chunks it has reported complete (`published`) are taken: one whose
+	/// Mac file is in place but whose mic file isn't yet must wait. With no capture (`published` nil: the
+	/// session stopped, or crash recovery) everything present is complete or never will be, so the oldest goes.
+	public static func nextChunk(pending: [Int], published: Set<Int>?) -> Int? {
+		guard let published else { return pending.min() }
+		return pending.filter(published.contains).min()
+	}
+
 	public func failedChunks() -> [Int] {
 		Self.indices(in: failedURL, parse: Self.chunkIndex(fromName:))
 	}
@@ -204,6 +213,21 @@ public enum NotesRecovery {
 		public var alreadyTranscribed: [Int]
 		/// The stage to continue in. A session that was recording has lost its capture, so it moves on.
 		public var stage: NotesSession.Stage
+	}
+
+	/// Microphone partials in the pending folder that are complete and should be renamed into place rather
+	/// than deleted: capture writes and syncs both partials of a pair before renaming either, Mac file first,
+	/// so a `<index>.wav.partial` beside a renamed `<index>.mac.wav` is a whole recording cut off between the
+	/// two renames. Any other partial may be half written. Returns (partial, destination) file names.
+	public static func completedPartials(in names: [String]) -> [(partial: String, destination: String)] {
+		let present = Set(names)
+		return names.sorted().compactMap { name in
+			guard name.hasSuffix(".wav.partial"), !name.hasSuffix(".mac.wav.partial") else { return nil }
+			let destination = String(name.dropLast(".partial".count))
+			let mac = String(destination.dropLast(".wav".count)) + ".mac.wav"
+			guard present.contains(mac), !present.contains(destination) else { return nil }
+			return (name, destination)
+		}
 	}
 
 	public static func plan(stage: NotesSession.Stage, pending: [Int], transcript: NotesTranscript) -> Plan {

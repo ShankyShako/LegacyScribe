@@ -336,6 +336,25 @@ struct NotesTapDetectorTests {
 		#expect(feed(&detector, [leftOption, none]).isEmpty)
 	}
 
+	/// ⌃⌥A toggles Mac audio during a session; the A itself never reaches the detector (the key handler swallows
+	/// it). Whatever order the chord is pressed and let go in, the session must not stop.
+	@Test
+	func controlOptionAChordNeverStopsASession() {
+		let control = KeyEvent(key: nil, modifiers: [.control])
+		let both = KeyEvent(key: nil, modifiers: [.control, .option.with(side: .right)])
+		// ⌃ first, ⌃ lifted first: Right ⌥ is left alone but was never pressed on its own.
+		var detector = NotesTapDetector(hotkey: HotKey(key: nil, modifiers: [.option.with(side: .right)]))
+		#expect(feed(&detector, [control, both, rightOption, none]).isEmpty)
+		// ⌃ first, Right ⌥ lifted first.
+		#expect(feed(&detector, [control, both, control, none]).isEmpty)
+		// Right ⌥ first, ⌃ lifted first.
+		#expect(feed(&detector, [rightOption, both, rightOption, none]).isEmpty)
+		// Right ⌥ first, Right ⌥ lifted first.
+		#expect(feed(&detector, [rightOption, both, control, none]).isEmpty)
+		// A clean tap afterwards still counts.
+		#expect(feed(&detector, [rightOption, none]) == [.tapped])
+	}
+
 	@Test
 	func keyHotkeyAndEscape() {
 		var detector = NotesTapDetector(hotkey: HotKey(key: .a, modifiers: [.command]))

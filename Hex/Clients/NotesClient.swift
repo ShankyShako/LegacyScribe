@@ -224,6 +224,16 @@ extension URL {
 }
 
 /// Fans values out to every subscriber; usable from any thread.
+/// The chunk indexes the running capture has fully written; filled from its queue, read by the engine.
+final class PublishedChunks: @unchecked Sendable {
+	private let lock = NSLock()
+	private var indexes: Set<Int> = []
+
+	func insert(_ index: Int) { lock.withLock { _ = indexes.insert(index) } }
+	func reset() { lock.withLock { indexes = [] } }
+	func snapshot() -> Set<Int> { lock.withLock { indexes } }
+}
+
 final class NotesBroadcast<Element: Sendable>: @unchecked Sendable {
 	private let lock = NSLock()
 	private var continuations: [UUID: AsyncStream<Element>.Continuation] = [:]
@@ -271,6 +281,8 @@ actor NotesEngine {
 
 	private var capture: NotesCaptureController?
 	private var capturingID: String?
+	/// Chunks the running capture has fully written (both files of a pair), filled from its `onChunk`.
+	private nonisolated let published = PublishedChunks()
 	/// Unfinished sessions the worker is driving, by ID.
 	private var sessions: [String: NotesSession] = [:]
 	private var transcripts: [String: NotesTranscript] = [:]
@@ -346,20 +358,27 @@ actor NotesEngine {
 		var session = NotesSession(id: id, startedAt: startedAt)
 		// Mic-only sessions keep the manifest as it always was.
 		if recordSource != .microphone { session.recordSource = recordSource }
-		// One-shot opt-in: this session keeps its audio, and the setting is spent.
+		// One-shot opt-in: this session keeps its audio, and the setting is spent. Debug builds only: a
+		// developer tool for checking speaker labels, not something a release should offer.
+		#if DEBUG
 		if hexSettings.notesKeepNextSessionAudio {
 			session.keepAudio = true
 			$hexSettings.withLock { $0.notesKeepNextSessionAudio = false }
 		}
+		#endif
 		try folder.saveManifest(session)
 
 		let events = events
 		let meters = meters
+		published.reset()
 		let capture = NotesCaptureController(
 			folder: folder,
 			deviceUID: hexSettings.selectedMicrophoneID,
 			voiceIsolation: hexSettings.voiceIsolationInNotes,
-			onChunk: { [weak self] _ in self?.wake() },
+			onChunk: { [weak self, published] index in
+				published.insert(index)
+				self?.wake()
+			},
 			onMeter: { meters.yield($0) },
 			onFailure: { events.yield(.captureFailed($0)) },
 			source: recordSource,
@@ -434,6 +453,7 @@ actor NotesEngine {
 		let chunks = capture.stop()
 		self.capture = nil
 		capturingID = nil
+		published.reset()
 		outputObserver?.stop()
 		outputObserver = nil
 		update(id) {
@@ -451,6 +471,7 @@ actor NotesEngine {
 		_ = capture.stop()
 		self.capture = nil
 		capturingID = nil
+		published.reset()
 		outputObserver?.stop()
 		outputObserver = nil
 		sessions[id] = nil
@@ -475,17 +496,20 @@ actor NotesEngine {
 		if kind == .headphones { suggestion.outputBecameHeadphones() }
 	}
 
-	/// After each chunk of a mic-only session: a quiet mic while the Mac plays → `.suggested`. Before any tap
-	/// has ever delivered sound, only running-output processes can say so (no permission prompt); after, a short
-	/// tap listens, because an app holding the output open silently (Zoom) would otherwise fool the check.
-	private func considerSuggestion(_ id: String, seconds: Double, spoke: Bool) async {
+	/// After each chunk of a mic-only session: a quiet mic while the Mac plays → `.suggested`. Only
+	/// running-output processes decide it: a mic-only session never starts a tap (the usage string promises
+	/// the Mac's audio is recorded only when the user adds it). If the Mac isn't playing the watch is re-armed,
+	/// so the next quiet chunk checks again.
+	private func considerSuggestion(_ id: String, seconds: Double, spoke: Bool) {
 		guard id == capturingID, let capture, capture.currentSource == .microphone else { return }
 		guard suggestion.record(seconds: seconds, speech: spoke) else { return }
-		let playing = MacAudioTap.confirmed
-			? await MacAudioTap.probe()
-			: !MacAudioTap.otherProcessesRunningOutput().isEmpty
+		let playing = !MacAudioTap.otherProcessesRunningOutput().isEmpty
 		logger.notice("Notes session \(id, privacy: .public): quiet mic, Mac playing = \(playing)")
-		if playing, id == capturingID { macEvents.yield(.suggested) }
+		if playing {
+			macEvents.yield(.suggested)
+		} else {
+			suggestion.macWasNotPlaying()
+		}
 	}
 
 	// MARK: - Worker
@@ -515,7 +539,9 @@ actor NotesEngine {
 		let ids = sessions.keys.sorted().filter { !parked.contains($0) }
 		for id in ids {
 			guard let stage = sessions[id]?.stage, stage == .recording || stage == .transcribing else { continue }
-			if let chunk = folder(id).pendingChunks().first {
+			// While capture runs, only chunks it reported complete: a pair's Mac file lands before its mic file.
+			let complete = id == capturingID ? published.snapshot() : nil
+			if let chunk = NotesSessionFolder.nextChunk(pending: folder(id).pendingChunks(), published: complete) {
 				return .transcribe(id, chunk: chunk)
 			}
 		}
@@ -645,7 +671,7 @@ actor NotesEngine {
 			logger.notice("Notes session \(id, privacy: .public): no speech for \(Int(self.silence.silentSeconds)) s, asking to stop")
 			events.yield(.silenceLimitReached)
 		}
-		await considerSuggestion(id, seconds: Double(samples?.count ?? 0) / Double(NotesChunker.sampleRate), spoke: spoke)
+		considerSuggestion(id, seconds: Double(samples?.count ?? 0) / Double(NotesChunker.sampleRate), spoke: spoke)
 
 		transcript = transcripts[id] ?? transcript
 		// The chunk's length, for the Trim timeline; absent when its file couldn't be read.
@@ -686,8 +712,10 @@ actor NotesEngine {
 	private static let macFallbackEmbedding: [Float] = [1] + [Float](repeating: 0, count: 255)
 
 	/// One track's turns: the Silero speech as turns (the mic track has one voice, no diarizer), or on the Mac
-	/// track the diarizer's. The whole track as one turn when the detector can't load.
-	private func trackTurns(_ id: String, samples: [Float]?, isMic: Bool, chunk: Int) async -> [TrackTurn] {
+	/// track the diarizer's. The whole track as one turn when the detector can't load. With `macSpeech` (each
+	/// Mac turn's speech) the mic's turns are cut where the Mac's are (`NotesEchoFilter.micGroups`), so an echo
+	/// of the far side and the user's reply are separate turns.
+	private func trackTurns(_ id: String, samples: [Float]?, isMic: Bool, chunk: Int, macSpeech: [[Range<Int>]] = []) async -> [TrackTurn] {
 		guard let samples, !NotesChunker.isSilent(samples) else { return [] }
 		let whole = 0 ..< samples.count
 		let ranges: [Range<Int>]
@@ -699,7 +727,12 @@ actor NotesEngine {
 			return [TrackTurn(turn: NotesTurn(localSpeaker: isMic ? "mic" : "mac", range: whole, speech: [whole], embedding: isMic ? [] : Self.macFallbackEmbedding), samples: samples, isMic: isMic)]
 		}
 		let turns: [NotesTurn]
-		if isMic {
+		if isMic, !macSpeech.isEmpty {
+			turns = NotesEchoFilter.micGroups(speech: ranges, macSpeech: macSpeech).compactMap { group in
+				guard let first = group.first, let last = group.last else { return nil }
+				return NotesTurn(localSpeaker: "mic", range: first.lowerBound ..< last.upperBound, speech: group, embedding: [])
+			}
+		} else if isMic {
 			turns = NotesTurns.turns(from: ranges.map { SpeakerSegment(localSpeaker: "mic", range: $0, embedding: []) }, speech: ranges)
 		} else if hexSettings.notesSpeakerLabels, let found = await speakerTurns(id, samples: samples, speech: ranges, chunk: chunk) {
 			turns = found
@@ -710,7 +743,8 @@ actor NotesEngine {
 	}
 
 	/// A chunk with a Mac track (and usually the mic): the mic's turns are the user, the Mac's go through the
-	/// diarizer, and all of them are transcribed in the order they started. Commit, then delete both files.
+	/// diarizer, and all of them are transcribed in the order they started. A mic turn that repeats the Mac speech
+	/// it overlaps is echo (speakers) and is dropped (`NotesEchoFilter`). Commit, then delete both files.
 	private func transcribeTwoTrack(_ id: String, chunk: Int) async {
 		let folder = folder(id)
 		let micURL = folder.pendingChunkURL(chunk)
@@ -720,12 +754,12 @@ actor NotesEngine {
 		var registry = registries[id] ?? seededRegistry()
 		let userID: Int? = micSamples == nil ? registry.userSpeakerID : registry.ensureMicUser()
 
-		let micTurns = await trackTurns(id, samples: micSamples, isMic: true, chunk: chunk)
 		let macTurns = await trackTurns(id, samples: macSamples, isMic: false, chunk: chunk)
+		let micTurns = await trackTurns(id, samples: micSamples, isMic: true, chunk: chunk, macSpeech: macTurns.map(\.turn.speech))
 		let all = (micTurns + macTurns).sorted { $0.turn.range.lowerBound < $1.turn.range.lowerBound }
-		var kept: [NotesTranscriptTurn] = []
 		var gap = false
-		var lastMacSpeaker: Int? = transcripts[id]?.lines.last(where: { $0.turns != nil })?.turns?.last(where: { $0.speaker != userID })?.speaker
+		// Every turn is transcribed first: the echo test needs the Mac's words beside the mic's.
+		var heard: [(item: TrackTurn, text: String)] = []
 		for item in all {
 			guard let audio = NotesSpeech.joined(item.samples, ranges: item.turn.speech) else { continue }
 			let turnURL = FileManager.default.temporaryDirectory.appending(component: "notes-turn-\(UUID().uuidString).wav")
@@ -747,6 +781,23 @@ actor NotesEngine {
 				logger.notice("Notes chunk \(chunk) turn dropped: the same words over and over (\(NotesTranscript.wordCount(trimmed)) words)")
 				continue
 			}
+			heard.append((item, trimmed))
+		}
+		func span(_ turn: NotesTurn) -> Range<Int> {
+			(turn.speech.map(\.lowerBound).min() ?? turn.range.lowerBound) ..< (turn.speech.map(\.upperBound).max() ?? turn.range.upperBound)
+		}
+		let micHeard = heard.indices.filter { heard[$0].item.isMic }
+		let echoes = NotesEchoFilter.echoes(
+			mic: micHeard.map { NotesEchoFilter.Piece(range: span(heard[$0].item.turn), text: heard[$0].text) },
+			mac: heard.filter { !$0.item.isMic }.map { NotesEchoFilter.Piece(range: span($0.item.turn), text: $0.text) }
+		)
+		let dropped = Set(echoes.map { micHeard[$0] })
+		if !dropped.isEmpty {
+			logger.notice("Notes chunk \(chunk): \(dropped.count) mic turns dropped as echo of the Mac")
+		}
+		var kept: [NotesTranscriptTurn] = []
+		var lastMacSpeaker: Int? = transcripts[id]?.lines.last(where: { $0.turns != nil })?.turns?.last(where: { $0.speaker != userID })?.speaker
+		for (index, (item, trimmed)) in heard.enumerated() where !gap && !dropped.contains(index) {
 			let seconds = Double(item.turn.speechSamples) / Double(NotesChunker.sampleRate)
 			let speaker: Int
 			if item.isMic, let userID {
@@ -1113,6 +1164,13 @@ actor NotesEngine {
 			let folder = folder(id)
 			guard var session = folder.loadManifest(), session.stage != .done else { continue }
 			let transcript = folder.transcript.load()
+			let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.pendingURL.path)) ?? []
+			// A crash between a pair's two renames leaves a whole mic recording as a partial: finish the rename.
+			for (partial, destination) in NotesRecovery.completedPartials(in: names) {
+				if rename(folder.pendingURL.appending(component: partial).path, folder.pendingURL.appending(component: destination).path) == 0 {
+					logger.notice("Notes session \(id, privacy: .public): finished an interrupted chunk rename")
+				}
+			}
 			for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.pendingURL.path)) ?? [] where name.hasSuffix(".partial") {
 				FileManager.default.removeItemIfExists(at: folder.pendingURL.appending(component: name))
 			}

@@ -62,46 +62,51 @@ final class NotesMacAudioTests: XCTestCase {
     await store.finish()
   }
 
-  func testSpeakersMeansOnlyMacAudioIsRecordedAndHeadphonesBringTheMicBack() async {
+  /// Both tracks are kept on any output (echo is dropped per turn in the engine), so speakers say nothing new.
+  func testSpeakersKeepBothTracksWithoutANotice() async {
     let store = makeStore(source: .microphoneAndMac, calls: .init([]))
 
     await store.send(.macAudio(.state(.outputChanged(.speakers))))
-    XCTAssertEqual(store.state.notice?.notice, .macOnlyOnSpeakers)
-    XCTAssertEqual(DictationNotice.macOnlyOnSpeakers.title,
-                   "On speakers, your microphone also hears the Mac, so only Mac audio is recorded.")
-    let serial = store.state.notice?.serial
-    // Already effectively Mac-only: another speaker report says nothing new.
-    await store.send(.macAudio(.state(.outputChanged(.speakers))))
-    XCTAssertEqual(store.state.notice?.serial, serial)
-    // Back on headphones: the mic returns without a notice.
+    XCTAssertNil(store.state.notice)
+    XCTAssertEqual(store.state.notesRecording?.source, .microphoneAndMac)
+    XCTAssertEqual(store.state.notesRecording?.output, .speakers)
     await store.send(.macAudio(.state(.outputChanged(.headphones))))
-    XCTAssertEqual(store.state.notice?.serial, serial)
-    // An unknown output (a USB DAC) never loses the user's voice.
-    await store.send(.macAudio(.state(.outputChanged(.unknown))))
-    XCTAssertEqual(store.state.notice?.serial, serial)
+    XCTAssertNil(store.state.notice)
   }
 
-  func testAddingOnSpeakersShowsTheSpeakersSentenceNotTheConfirmation() async {
+  func testAddingOnSpeakersShowsTheConfirmation() async {
     let store = makeStore(source: .microphone, calls: .init([]))
     await store.send(.notesToggleMacAudio)
     await store.send(.macAudio(.state(.on(.speakers))))
-    XCTAssertEqual(store.state.notice?.notice, .macOnlyOnSpeakers)
+    XCTAssertEqual(store.state.notice?.notice, .macAudioOn)
+    XCTAssertEqual(store.state.notesRecording?.source, .microphoneAndMac)
     await store.finish()
   }
 
-  func testBlockedShowsTheProblemAndTheSessionContinuesOnTheMic() async {
+  /// A minute of zeros after the permission was granted once: said, but the Mac track keeps recording.
+  func testSilentAfterAGrantShowsTheProblemAndKeepsTheMacTrack() async {
+    let calls = LockIsolated<[Bool]>([])
+    let store = makeStore(source: .microphoneAndMac, calls: calls)
+
+    await store.send(.macAudio(.state(.silent)))
+    XCTAssertEqual(store.state.notice?.notice, .notesProblem(TranscriptionFeature.macAudioBlockedMessage))
+    XCTAssertEqual(store.state.notesRecording?.source, .microphoneAndMac)
+    await store.finish()
+    XCTAssertTrue(calls.value.isEmpty)
+  }
+
+  /// Zeros from the start (permission missing, or a muted call): said, and the Mac track keeps recording, so a
+  /// permission granted after the prompt or a call that starts quiet still gets recorded.
+  func testBlockedShowsTheProblemAndKeepsTheMacTrack() async {
     let calls = LockIsolated<[Bool]>([])
     let store = makeStore(source: .microphoneAndMac, calls: calls)
 
     await store.send(.macAudio(.state(.blocked)))
-    XCTAssertEqual(
-      store.state.notice?.notice,
-      .notesProblem("Mac audio seems blocked: allow LegacyScribe under Privacy & Security > Screen & System Audio Recording")
-    )
-    XCTAssertEqual(store.state.notesRecording?.source, .microphone)
-    XCTAssertNotNil(store.state.notesRecording)
+    XCTAssertEqual(store.state.notice?.notice, .notesProblem(TranscriptionFeature.macAudioBlockedMessage))
+    XCTAssertTrue(TranscriptionFeature.macAudioBlockedMessage.contains("Screen & System Audio Recording"))
+    XCTAssertEqual(store.state.notesRecording?.source, .microphoneAndMac)
     await store.finish()
-    XCTAssertEqual(calls.value, [false])
+    XCTAssertTrue(calls.value.isEmpty)
   }
 
   func testNoticeStrings() {
@@ -114,7 +119,9 @@ final class NotesMacAudioTests: XCTestCase {
     XCTAssertEqual(DictationNotice.macAudioOff.title, "Mac audio off")
     XCTAssertEqual(DictationNotice.macAudioOn.holdDuration, .seconds(5))
     XCTAssertEqual(DictationNotice.macAudioOff.holdDuration, .milliseconds(2600))
-    XCTAssertEqual(DictationNotice.notesRecording(since: .now, macAudio: true).title, "Notes · Mac audio")
+    XCTAssertEqual(DictationNotice.notesRecording(since: .now, macAudio: true).title, "Notes")
+    XCTAssertTrue(DictationNotice.notesRecording(since: .now, macAudio: true).recordsMacAudio)
+    XCTAssertFalse(DictationNotice.notesRecording(since: .now, macAudio: false).recordsMacAudio)
     XCTAssertEqual(DictationNotice.notesRecording(since: .now, macAudio: false).title, "Notes")
   }
 

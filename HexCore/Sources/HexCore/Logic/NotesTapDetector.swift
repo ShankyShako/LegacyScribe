@@ -22,12 +22,16 @@ public struct NotesTapDetector: Sendable {
 	private var isDown = false
 	private var isClean = false
 	private var pressedAt = Date.distantPast
+	/// The previous event already held the hotkey (with something else, or the detector would be `isDown`).
+	private var heldBefore = false
 
 	public init(hotkey: HotKey) {
 		self.hotkey = hotkey
 	}
 
 	public mutating func process(_ event: KeyEvent, at now: Date = Date()) -> Output? {
+		let wasHeld = heldBefore
+		heldBefore = Self.holds(event, hotkey: hotkey)
 		if event.key == .escape, event.modifiers.isEmpty {
 			isDown = false
 			isClean = false
@@ -37,7 +41,9 @@ public struct NotesTapDetector: Sendable {
 		if matches {
 			if !isDown {
 				isDown = true
-				isClean = true
+				// Letting go of the other keys of a chord (⌃ + Right ⌥ + A, ⌃ lifted first) leaves the hotkey alone
+				// but isn't a press of it: it was already down, so it can't be a tap.
+				isClean = !wasHeld
 				pressedAt = now
 			}
 			return nil
@@ -62,6 +68,12 @@ public struct NotesTapDetector: Sendable {
 			return event.key == key && event.modifiers.matchesExactly(hotkey.modifiers)
 		}
 		return event.key == nil && event.modifiers.matchesExactly(hotkey.modifiers)
+	}
+
+	/// The event has the hotkey down, alone or with other keys and modifiers.
+	static func holds(_ event: KeyEvent, hotkey: HotKey) -> Bool {
+		if let key = hotkey.key { return event.key == key }
+		return !hotkey.modifiers.isEmpty && hotkey.modifiers.isSubset(of: event.modifiers)
 	}
 
 	/// The hotkey let go: for a key hotkey, its key lifted; for a modifier-only one, a required modifier lifted.

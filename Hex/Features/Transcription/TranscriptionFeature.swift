@@ -418,6 +418,12 @@ struct TranscriptionFeature {
 
 // MARK: - Effects: Metering & HotKey
 
+extension TranscriptionFeature {
+  /// Shown when the Mac-audio tap hears only zeros: the permission was never given, or was revoked since.
+  static let macAudioBlockedMessage =
+    "No sound from the Mac: check that LegacyScribe is allowed under Privacy & Security > Screen & System Audio Recording"
+}
+
 private extension TranscriptionFeature {
   /// Effect to begin observing the audio meter.
   func startMeteringEffect() -> Effect<Action> {
@@ -805,33 +811,22 @@ private extension TranscriptionFeature {
         state.showNotice(.macAudioOff)
         return .none
       case let .on(kind):
+        // Both tracks are kept on any output; echo on speakers is dropped per turn (`NotesEchoFilter`).
         state.notesRecording?.output = kind
         let adding = session.addingMac
         state.notesRecording?.addingMac = false
-        if session.source.effective(output: kind) != session.source {
-          state.showNotice(.macOnlyOnSpeakers)
-        } else if adding {
-          state.showNotice(.macAudioOn)
-        }
+        if adding { state.showNotice(.macAudioOn) }
         return .none
       case let .outputChanged(kind):
         state.notesRecording?.output = kind
-        // Only a switch to speakers has words; moving to headphones brings the mic back without a notice.
-        if session.source.effective(output: session.output) == session.source,
-           session.source.effective(output: kind) != session.source
-        {
-          state.showNotice(.macOnlyOnSpeakers)
-        }
         return .none
-      case .blocked:
+      case .silent, .blocked:
+        // Zeros while another app plays: the permission may be missing or revoked, or the call is just quiet
+        // (a muted call keeps the output running). Said, but the Mac track keeps recording, so a quiet start
+        // or a permission granted after the prompt loses nothing; a track of zeros costs only silent chunks.
         state.notesRecording?.addingMac = false
-        state.showNotice(.notesProblem(
-          "Mac audio seems blocked: allow LegacyScribe under Privacy & Security > Screen & System Audio Recording"
-        ))
-        guard session.source == .microphoneAndMac else { return .none }
-        // The session carries on on the mic alone.
-        state.notesRecording?.source = .microphone
-        return .run { [notes] _ in await notes.setMacAudio(false) }
+        state.showNotice(.notesProblem(Self.macAudioBlockedMessage))
+        return .none
       }
     }
   }

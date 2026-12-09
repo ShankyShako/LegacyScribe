@@ -145,7 +145,8 @@ final class MacAudioTap: @unchecked Sendable {
 	private let onLevel: @Sendable (Float) -> Void
 	private let onStarted: @Sendable (OutputKind) -> Void
 	private let onOutputChanged: @Sendable (OutputKind) -> Void
-	private let onBlocked: @Sendable () -> Void
+	/// Only zeros while another app plays; true when a tap on this Mac has delivered sound before.
+	private let onBlocked: @Sendable (Bool) -> Void
 	private let onFailed: @Sendable (String) -> Void
 	private let logger = HexLog.notes
 
@@ -180,7 +181,7 @@ final class MacAudioTap: @unchecked Sendable {
 		onLevel: @escaping @Sendable (Float) -> Void = { _ in },
 		onStarted: @escaping @Sendable (OutputKind) -> Void = { _ in },
 		onOutputChanged: @escaping @Sendable (OutputKind) -> Void = { _ in },
-		onBlocked: @escaping @Sendable () -> Void = {},
+		onBlocked: @escaping @Sendable (Bool) -> Void = { _ in },
 		onFailed: @escaping @Sendable (String) -> Void = { _ in }
 	) {
 		self.onSamples = onSamples
@@ -298,7 +299,7 @@ final class MacAudioTap: @unchecked Sendable {
 		outputDevice = output
 		logger.notice("Mac audio aggregate \(aggregate) created at \(format.mSampleRate, format: .fixed(precision: 0)) Hz × \(format.mChannelsPerFrame)")
 
-		let state = IOState(format: format, onSamples: onSamples, onLevel: onLevel) { [weak self] in self?.zerosOnly() }
+		let state = IOState(format: format, onSamples: onSamples, onLevel: onLevel) { [weak self] seconds in self?.zerosOnly(seconds: seconds) }
 		var proc: AudioDeviceIOProcID?
 		status = AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, ioQueue) { _, input, inputTime, _, _ in
 			state.process(input, host: inputTime.pointee.mHostTime)
@@ -369,13 +370,16 @@ final class MacAudioTap: @unchecked Sendable {
 		onOutputChanged(kind)
 	}
 
-	/// 10 s of exact zeros while another process has the output running, on a tap that never delivered a
-	/// sound: the permission is probably missing (the OS gives zeros, not an error). Once per tap.
-	private func zerosOnly() {
-		guard !Self.confirmed, !flags.withLock({ blockedFired }), !Self.otherProcessesRunningOutput().isEmpty else { return }
+	/// Exact zeros while another process has the output running: the permission is probably missing or was
+	/// revoked (the OS gives zeros, not an error). Reported after 10 s on a Mac whose tap never delivered
+	/// sound, after 60 s once one has (`MacAudioZeros`). Once per tap.
+	private func zerosOnly(seconds: Double) {
+		let confirmed = Self.confirmed
+		guard MacAudioZeros.shouldReport(zeroSeconds: seconds, everDeliveredSound: confirmed),
+		      !flags.withLock({ blockedFired }), !Self.otherProcessesRunningOutput().isEmpty else { return }
 		flags.withLock { blockedFired = true }
-		logger.notice("Mac audio: only zeros while another app plays; permission looks missing")
-		onBlocked()
+		logger.notice("Mac audio: \(Int(seconds)) s of zeros while another app plays; permission looks missing (sound heard before: \(confirmed))")
+		onBlocked(confirmed)
 	}
 
 	// MARK: - IOProc
@@ -391,13 +395,15 @@ final class MacAudioTap: @unchecked Sendable {
 		private let converter: AVAudioConverter?
 		private let onSamples: SamplesHandler
 		private let onLevel: @Sendable (Float) -> Void
-		private let onZeros: @Sendable () -> Void
+		/// Called every 10 s of unbroken zeros with how long they have lasted.
+		private let onZeros: @Sendable (Double) -> Void
+		private var zeroChecked: Double = 0
 		private var levelSum: Double = 0
 		private var levelCount = 0
 		private var zeroFrames = 0
 		private var firstDelivered = false
 
-		init(format: AudioStreamBasicDescription, onSamples: @escaping SamplesHandler, onLevel: @escaping @Sendable (Float) -> Void, onZeros: @escaping @Sendable () -> Void) {
+		init(format: AudioStreamBasicDescription, onSamples: @escaping SamplesHandler, onLevel: @escaping @Sendable (Float) -> Void, onZeros: @escaping @Sendable (Double) -> Void) {
 			channels = max(1, Int(format.mChannelsPerFrame))
 			nonInterleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
 			rate = format.mSampleRate
@@ -414,12 +420,14 @@ final class MacAudioTap: @unchecked Sendable {
 			let silent = !mono.contains { $0 != 0 }
 			if silent {
 				zeroFrames += mono.count
-				if Double(zeroFrames) / rate >= 10 {
-					zeroFrames = 0
-					onZeros()
+				let seconds = Double(zeroFrames) / rate
+				if seconds >= zeroChecked + 10 {
+					zeroChecked = seconds
+					onZeros(seconds)
 				}
 			} else {
 				zeroFrames = 0
+				zeroChecked = 0
 				if !MacAudioTap.confirmed { MacAudioTap.confirmed = true }
 			}
 			guard let samples = convert(mono) else { return }

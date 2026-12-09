@@ -306,6 +306,8 @@ While a notes session records, key events go to `NotesTapDetector` only. When th
 - **A tap within 0.6 s of the start** → ignored, so a habitual double-tap doesn't end the session it just began.
 - **Interception**: a key hotkey's own key is blocked while held, as for dictation; modifier-only hotkeys pass through.
 - **Mode switched to Notes mid-dictation** → that dictation is rewritten in the mode picked before Notes, like a hold.
+- **⌃⌥A while a session records** → the Mac's audio on or off for that session (the same as the "Add Mac audio" pill button; either ends the "Nothing on the mic" suggestions). Either Option key works. The A is swallowed so the app in front doesn't type "å", and it never reaches `NotesTapDetector`. Outside a session ⌃⌥A is left alone.
+- **A chord that includes the talk key never stops a session**, whatever order it's pressed and let go in: with Right ⌥ as the talk key, pressing ⌃ + Right ⌥ + A and lifting ⌃ first leaves Right ⌥ down on its own, but it was already down, so it is not a press and its release is not a tap (`NotesTapDetector` remembers that the previous event held the hotkey).
 
 The processor can't stop a session: after a double-tap lock it reports the stopping *press* as `.stopRecording`, which looks the same as a release. That's also why a press that began while a locked dictation recorded is never a tap.
 

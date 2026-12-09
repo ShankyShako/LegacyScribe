@@ -2,7 +2,7 @@ import ComposableArchitecture
 import HexCore
 import SwiftUI
 
-/// Points to the Notes tab, where the notes settings live beside the sessions they apply to.
+/// Where notes record from, and a pointer to the Notes tab, where the other notes settings live beside the sessions they apply to.
 struct NotesSectionView: View {
 	@Bindable var store: StoreOf<SettingsFeature>
 	@Dependency(\.notes) private var notes
@@ -11,7 +11,7 @@ struct NotesSectionView: View {
 		Section {
 			Label {
 				HStack {
-					Text("The model that writes your notes, the export folder and the voices Notes recognises are set in the Notes tab.")
+					Text("Record is set here. The model that writes your notes, the export folder and the voices Notes recognises are in the Notes tab.")
 						.settingsCaption()
 					Spacer()
 					Button("Notes Settings…") { store.send(.openNotesSettings) }
@@ -37,7 +37,7 @@ struct NotesSectionView: View {
 						.pickerStyle(.menu)
 						.fixedSize()
 					}
-					Text("Mac audio records everything your Mac plays, from every app. Use headphones to keep your voice separate.")
+					Text("Mac audio records every app, not just the call, and labels everyone your microphone hears “You”. For a meeting in the room, choose Microphone. Tell people you're taking notes.")
 						.settingsCaption()
 				}
 			} icon: {
@@ -45,6 +45,7 @@ struct NotesSectionView: View {
 			}
 			.labelStyle(.tile(.purple))
 
+			#if DEBUG
 			Label {
 				VStack(alignment: .leading, spacing: 4) {
 					Toggle("Keep the next session's audio", isOn: $store.hexSettings.notesKeepNextSessionAudio)
@@ -55,6 +56,7 @@ struct NotesSectionView: View {
 				Image(systemName: "waveform.badge.magnifyingglass")
 			}
 			.labelStyle(.tile(.orange))
+			#endif
 		} header: {
 			Text("Notes")
 		}

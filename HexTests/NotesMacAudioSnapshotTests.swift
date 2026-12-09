@@ -20,8 +20,7 @@ final class NotesMacAudioSnapshotTests: XCTestCase {
       DictationNoticeView(notice: .macAudioStarting)
       DictationNoticeView(notice: .macAudioOn)
       DictationNoticeView(notice: .macAudioOff)
-      DictationNoticeView(notice: .macOnlyOnSpeakers)
-      DictationNoticeView(notice: .notesProblem("Mac audio seems blocked: allow LegacyScribe under Privacy & Security > Screen & System Audio Recording"))
+      DictationNoticeView(notice: .notesProblem(TranscriptionFeature.macAudioBlockedMessage))
       DictationNoticeView(notice: .notesRecording(since: .now.addingTimeInterval(-134), macAudio: true))
     }
     .padding(24)

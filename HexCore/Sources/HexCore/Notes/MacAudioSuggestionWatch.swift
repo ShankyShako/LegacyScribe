@@ -32,6 +32,12 @@ public struct MacAudioSuggestionWatch: Sendable {
 		return false
 	}
 
+	/// The quiet stretch fired but the Mac wasn't playing: nothing was offered, so the next quiet chunk checks
+	/// again (the stretch has already lasted long enough).
+	public mutating func macWasNotPlaying() {
+		firedInStretch = false
+	}
+
 	/// The output moved to headphones: the suggestion may fire again for the current stretch after `firstWait`.
 	public mutating func outputBecameHeadphones() {
 		wait = Self.firstWait
@@ -41,6 +47,20 @@ public struct MacAudioSuggestionWatch: Sendable {
 	/// No more suggestions this session (the pill was used or the shortcut pressed).
 	public mutating func dismiss() {
 		dismissed = true
+	}
+}
+
+/// When a Mac-audio tap that hears only exact zeros while another app has the output running should say so.
+/// The OS gives zeros, not an error, when the Screen & System Audio Recording permission is missing. A Mac
+/// whose tap has never delivered sound is told after `firstSeconds`; once a tap has (the permission was
+/// granted), zeros are more often a call with nobody talking, so only after `confirmedSeconds`; that still
+/// catches a permission revoked since.
+public enum MacAudioZeros {
+	public static let firstSeconds: Double = 10
+	public static let confirmedSeconds: Double = 60
+
+	public static func shouldReport(zeroSeconds: Double, everDeliveredSound: Bool) -> Bool {
+		zeroSeconds >= (everDeliveredSound ? confirmedSeconds : firstSeconds)
 	}
 }
 

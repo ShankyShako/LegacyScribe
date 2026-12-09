@@ -10,6 +10,9 @@ enum MacAudioState: Equatable, Sendable {
 	case off
 	/// The tap runs but delivers only zeros while another app plays: the permission is probably missing.
 	case blocked
+	/// A minute of only zeros while another app plays, on a Mac whose tap has delivered sound before: the
+	/// permission may have been revoked, or a call is just quiet. Said, but the track keeps running.
+	case silent
 	/// The default output changed during a session.
 	case outputChanged(OutputKind)
 }
@@ -57,7 +60,6 @@ final class NotesCaptureController: @unchecked Sendable {
 	private var macPosition = 0
 	private var micNeedsSync = true
 	private var tap: MacAudioTap?
-	private var lastOutput: OutputKind = .unknown
 
 	init(
 		folder: NotesSessionFolder,
@@ -292,7 +294,6 @@ final class NotesCaptureController: @unchecked Sendable {
 	}
 
 	private func startTap() {
-		lastOutput = resolved(CoreAudioProps.outputKind(of: CoreAudioProps.defaultOutputDevice))
 		let tap = MacAudioTap(
 			onSamples: { [weak self] samples, host, first in
 				guard let self else { return }
@@ -302,21 +303,19 @@ final class NotesCaptureController: @unchecked Sendable {
 				guard let self else { return }
 				queue.async {
 					guard !self.stopped else { return }
-					self.lastOutput = self.resolved(kind)
-					self.onMacState(.on(self.lastOutput))
+					self.onMacState(.on(self.resolved(kind)))
 				}
 			},
 			onOutputChanged: { [weak self] kind in
 				guard let self else { return }
 				queue.async {
 					guard !self.stopped else { return }
-					self.lastOutput = self.resolved(kind)
-					self.onMacState(.outputChanged(self.lastOutput))
+					self.onMacState(.outputChanged(self.resolved(kind)))
 				}
 			},
-			onBlocked: { [weak self] in
+			onBlocked: { [weak self] afterSound in
 				guard let self else { return }
-				queue.async { self.onMacState(.blocked) }
+				queue.async { self.onMacState(afterSound ? .silent : .blocked) }
 			},
 			onFailed: { [weak self] message in
 				guard let self else { return }
@@ -363,11 +362,10 @@ final class NotesCaptureController: @unchecked Sendable {
 		}
 	}
 
-	/// On speakers the microphone also hears the Mac, so its words would be labelled "You": while the output
-	/// is speakers only the Mac track goes into the chunk (`NotesRecordSource.effective`).
+	/// Both tracks are always kept, on any output: echo of the Mac on the mic (speakers) is dropped per turn
+	/// after transcription (`NotesEchoFilter`), so a wrong guess about the output never loses the user's voice.
 	private func emitPair(_ pair: NotesChunkPair) {
 		var pair = pair
-		if pair.mac != nil, !source.effective(output: lastOutput).hasMic { pair.mic = nil }
 		guard pair.mic != nil || pair.mac != nil else { return }
 		pair.index = nextIndex
 		nextIndex += 1
@@ -378,7 +376,8 @@ final class NotesCaptureController: @unchecked Sendable {
 		}
 	}
 
-	/// `<index>.mac.wav` is renamed into place first and `<index>.wav` last: the engine wakes on the last file.
+	/// `<index>.mac.wav` is renamed into place first and `<index>.wav` last. `onChunk` follows both renames; while
+	/// capture runs the engine takes only reported chunks (`NotesSessionFolder.nextChunk`), never half a pair.
 	private func writePair(_ pair: NotesChunkPair) -> Bool {
 		let fm = FileManager.default
 		var partials: [(partial: URL, destination: URL)] = []
