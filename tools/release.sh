@@ -1,7 +1,8 @@
 #!/bin/bash
 # Ships an update through Sparkle. The app's feed (SUFeedURL in Hex/Info.plist) is the appcast.xml
 # attached to the latest GitHub release, so a release is: a signed zip of the app plus an appcast
-# listing it, both uploaded to a release tagged v<version>.
+# listing it, both uploaded to a release tagged v<version>. A drag-to-install disk image
+# (tools/dmg/make-dmg.sh) goes up beside them for browser downloads; Sparkle only uses the zip.
 #
 # Usage: tools/release.sh <version>             bump, build, zip, write the appcast, commit and tag
 #        tools/release.sh --publish <version>   push, then create the GitHub release (needs gh)
@@ -33,6 +34,7 @@ tag="v$version"
 notes="release-notes/$version.md"
 stage="$stage_root/$version"
 zip="LegacyScribe-$version.zip"
+dmg="LegacyScribe-$version.dmg"
 
 if $publish; then
 	command -v gh >/dev/null || { echo "gh is missing: brew install gh && gh auth login" >&2; exit 1; }
@@ -42,7 +44,9 @@ if $publish; then
 	notes_args=(--notes "")
 	[[ -f "$notes" ]] && notes_args=(--notes-file "$notes")
 	# Created as a draft first, so "latest" never points at a release without its appcast.
-	gh release create "$tag" "$stage/$zip" "$stage/appcast.xml" --repo "$repo" --verify-tag --draft \
+	assets=("$stage/$zip" "$stage/appcast.xml")
+	[[ -f "$stage/$dmg" ]] && assets+=("$stage/$dmg")
+	gh release create "$tag" "${assets[@]}" --repo "$repo" --verify-tag --draft \
 		--title "LegacyScribe $version" "${notes_args[@]}"
 	gh release edit "$tag" --repo "$repo" --draft=false --latest
 	echo "Published. Feed: $feed"
@@ -110,6 +114,9 @@ item=$(awk -v b="<sparkle:version>$build</sparkle:version>" \
 	'/<item>/ {buf = ""} {buf = buf $0 "\n"} /<\/item>/ && index(buf, b) {print buf}' "$stage/appcast.xml")
 grep -q 'sparkle:edSignature=' <<<"$item" || { echo "The new appcast entry isn't signed" >&2; false; }
 grep -q 'sparkle-signatures:' "$stage/appcast.xml" || { echo "The appcast itself isn't signed" >&2; false; }
+
+# After generate_appcast, which would otherwise list the disk image as a second update.
+tools/dmg/make-dmg.sh "$app" "$stage/$dmg"
 
 trap - ERR
 git add "$pbxproj"
