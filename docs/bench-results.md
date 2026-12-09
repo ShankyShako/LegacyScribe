@@ -826,3 +826,198 @@ Median 0.74 s after the onset (bench: 650 ms), max 1.29 s; 3 word errors in 72, 
 **Private mode.** `testCaptionOpensNoSocketInPrivateMode`: with `NetworkPolicy` private, a clip captioned through the live client showed text, no request was blocked and no internet socket opened (sampled every 10 ms). `PrivateModeTests` passes with the setting on (it is the default).
 
 **Not measured (needs a person speaking):** `startup=` in the log (the caption starts after `.microphoneReady`, so nothing changes by construction), `DictationLatency` median over 10 real dictations caption on vs off, first word on the first dictation after launch (the first clip above includes the analyzer's first start in the process, 1.01 s, but not a cold launch), the whole app's CPU under Activity Monitor, and the two analyzers (peek + caption) together in the first 3.3 s.
+
+## Cohere LoRA spike (P4.5) (2026-10-17)
+
+Plan P4.5: can Cohere Transcribe 4-bit be LoRA-trained on this Mac (M5, 24 GB), do the tuned weights load in the app's Swift runtime, and does it lower WER on the user's voice. Scripts in `tools/finetune/`: `cohere_split.py` (split), `cohere_common.py` (model, names, front end, WER), `cohere_transcribe.py` (Python transcription + Swift parity), `cohere_lora.py` (training), `cohere_fuse.py` (fused model dir), `cohere_eval.sh` + `cohere_compare.py` (fuse, lsbench on the three sets, diff against base). Venv `<data root>/finetune/venv-cohere` (mlx 0.32.4, mlx-audio 0.5.9, sentencepiece). Work files in `<data root>/finetune/cohere/` (`sets/`, `adapters/`, `eval/` with every lsbench JSON, `models/` with the two q8 models kept; the others are rebuilt from `adapters/` with `cohere_eval.sh <name> q8`).
+
+**Setup.**
+- Model: `beshkenadze/cohere-transcribe-03-2026-mlx-4bit` (affine 4-bit, group 64), only read. Its tensors carry mlx-audio-swift's names (merged `qkv_proj`, `decoder.core.*`, `lm_head`, `bridge_proj`, `encoder.subsampling.convN`); mlx-audio Python's `cohere_asr.Model` has NeMo names with separate q/k/v. `cohere_common.file_to_py` maps them; a merged `qkv_proj` (packed rows, per-row scales/biases) is split row-wise, which is exact.
+- Decoder prompt, the same in Swift (`CohereTranscribeTokenizer.buildPromptTokens(language: "en", usePunctuation: true)`, called from `encodeAndPrefill`) and in training: `<|startofcontext|> <|startoftranscript|> <|emo:undefined|> <|en|> <|en|> <|pnc|> <|noitn|> <|notimestamp|> <|nodiarize|>` (9 tokens). Target = SentencePiece tokens of the reference + `<|endoftext|>`; the loss covers only those. The model's own greedy output re-encodes to the same pieces (`▁The`, `▁tour`, …), so the target tokenization matches what it emits.
+- Front end as Swift computes it (`CohereTranscribeAudio.computeFeatures`), not mlx-audio Python's: no dither, biased variance, all STFT frames, float32 features into the encoder.
+- Data: the 68 read-aloud lines (`calibration/`, 316 s), split with seed 0 into 50 train (231 s, 415 words) and 18 held out (86 s, 178 words). `fixtures/me` (20 natural clips, 130 s, 284 words) was never trained on or used to pick settings. All clips are under 30 s, so every clip is one Cohere pass in Swift and Python.
+- Scoring: `tools/lsbench` (Release build of 2026-10-17), `--engine cohere:<dir> --runs 1`, lsbench's normalized WER. One run per set, greedy decoding.
+
+**Parity.** Python (mlx-audio's model, this front end, greedy) and lsbench gave identical text on 88 of 88 clips: `me` 5.28%, held out 3.93%, train 5.06%.
+
+### 1. Training on the M5
+
+Batch 1, `mx.eval` every step, 5 ms sleep between steps, ≤ 15 min cap, refusal to start under 40% free memory or with an Ollama model loaded (free memory 52–53% at every start, `ollama ps` empty). Rank 8, alpha 16, dropout 0.05, Adam 1e-4.
+
+| Run | LoRA on | Modules | Trainable | Step (median) | Peak MLX memory | Wall time | Train loss | Held-out loss |
+|---|---|---|---|---|---|---|---|---|
+| `dec-r8-e6` | decoder self + cross attention q/k/v/out | 64 | 1.05 M | 27 ms | 1.86 GB | 19 s (6 epochs) | 0.176 → 0.008 | 0.133 → 0.123 (epoch 2) → 0.126 |
+| `enc8-r8-e4` | the above + decoder FFN + top 8 of 48 Conformer layers' q/k/v/out | 112 | 2.36 M | 150 ms | 2.24 GB | 46 s (4 epochs) | 0.152 → 0.006 | 0.133 → 0.104 |
+
+With the encoder frozen, each clip's encoder output is computed once and reused. Even the encoder run is under a minute, so the panic-era limits aren't anywhere near binding.
+
+### 2. Loading the tuned weights in Swift
+
+`cohere_fuse.py` writes a full model dir with the checkpoint's own names; tensors the adapter doesn't touch are copied byte for byte, and `CohereTranscribeModel.fromDirectory` (the app's loader) reads it unchanged. The adapter has to be stored at more than 4 bits:
+
+| Format of the adapted layers | Zero adapter (B = 0) vs base | Trained adapter | Swift speed, 88 clips (446 s) | Peak footprint | File |
+|---|---|---|---|---|---|
+| base | | | 14.8 s (RTFx 30) | 2,056 MB | 1.505 GB |
+| `q4`: same 4-bit grid, codes re-rounded (`q + round(Δ/s)`) | bit-identical (0 of 2,621 tensors differ) | **erased**: 0.000–0.006% of codes move, output = base on 88/88 | = base | = base | 1.505 GB |
+| `q4-fresh`: `mx.quantize` again | 15% of packed words change already | mostly lost (dec-r8-e6: `me` 15 → 15 errors, train 21 → 19), plus requantization noise | | | |
+| `f16`: float `weight`, no `.scales` (loaded as plain `Linear`) | 88/88 identical | kept | 23.5 s (dec) / 30.9 s (enc8): 1.6–2.1× slower | +490 / +1,030 MB | 1.602 / 1.773 GB |
+| **`q8`**: 8-bit group 64, named per layer in config.json's `quantization` block | 88/88 identical | kept (same text as f16 but for 1 held-out clip) | 15.8 s (dec) / 15.9 s (enc8): +7% | +0 / +56 MB | 1.539 / 1.598 GB |
+
+The LoRA deltas are at most 0.013, under half a 4-bit step, so a 4-bit fuse rounds them away. `q8` works because mlx-swift-lm's `BaseConfiguration` reads per-layer entries (`"decoder.core.layers.0.first_sub_layer.qkv_proj": {"group_size": 64, "bits": 8}`) and mlx-audio-swift's loader passes them to `quantize(model:)`; the load would fail on shapes if they were ignored. No app code was changed: `CohereClient` would load such a dir, but choosing one in the app is P5 work.
+
+### 3. WER (lsbench, Swift)
+
+Errors / reference words. Train = the 50 lines every 100% run was trained on.
+
+| Model | `fixtures/me` (natural, 284 words) | Held out (18 read lines, 178) | Train (50 read lines, 415) |
+|---|---|---|---|
+| base | 5.28% (15) | 3.93% (7) | 5.06% (21) |
+| `dec-r8-e2` f16 | 5.63% (16) | 4.49% (8) | 2.17% (9) |
+| `dec-r8-e6` f16 / q8 | 5.63% (16) | 4.49% (8) | 0.24% (1) |
+| `enc8-r8-e4` f16 | 4.58% (13) | 3.37% (6) | 0.24% (1) |
+| `enc8-r8-e4` q8 | 4.58% (13) | 3.93% (7) | 0.24% (1) |
+| `enc8-r8-e4` seed 1, f16 | 4.93% (14) | 3.37% (6) | 0.24% (1) |
+| `enc8-r8-e4` + 2 jargon lines, q8 | 4.58% (13) | 16 lines not trained: 0.72% → 2.17% (1 → 3 of 138) | 0.22% (1 of 455, 52 lines) |
+
+What moved on `me` with `enc8`: "performs" → "performed" (fixed); "2 p.m." → "2:00" (scores one error better but drops "PM": a scoring artefact, not a fix); in some runs "send that follow-up" → "send a follow-up" (new error). So the best "gain" is one real word of 284, inside the noise. At 5% WER on 284 words the standard error is about 1.3 points (more, since errors cluster per clip).
+
+Training lines are memorized: 21 → 1 errors. That includes lines where both engine families heard something other than the script (PracticeGrade's "read differently" cases: "building" for "rebuilding", "gather" for "gathered", an added "feel"). The tuned model now writes the script there, not what was said. The one remaining error is the dropped "Uh,". Labels must be verbatim, or the model learns to write the wrong words.
+
+**Learning curve** (`enc8-r8-e4`, 4 epochs, f16; "unseen" = every read line that run didn't train on, held out plus the rest of the train split):
+
+| Train share | Lines | Audio | Trained lines | Unseen read lines | `me` |
+|---|---|---|---|---|---|
+| 25% | 12 | 43 s | 2 → 0 of 79 | 26 → 26 of 514 (5.06%) | 15 → 15 |
+| 50% | 25 | 104 s | 9 → 1 of 192 | 19 → 12 of 401 (4.74 → 2.99%) | 15 → 14 |
+| 100% | 50 | 231 s | 21 → 1 of 415 | 7 → 6 of 178 (3.93 → 3.37%) | 15 → 13 |
+
+The 50% run's gain on unseen read lines is the script's spelling conventions ("backend", "macOS", "watercolor", US "harbor") plus "twirled", against one new error ("in the hearth"). These are conventions the lines share, not better hearing of the voice.
+
+**Jargon probe.** The two held-out lines with Syncthing/OmniRoute and backend/Tailscale were moved into training. `me` 13, a different sentence spoken naturally, then came back right: "OmniRoot … Synthing" → "OmniRoute … Syncthing", so one read sentence per term was enough for the term to carry over to natural speech. The cost: new errors elsewhere ("LoRa" → "LoRae" on `me` 18, "send a" on 07, "helps" → "helped" on a held-out line), so `me` stays at 13 and the 16 untouched held-out lines go 1 → 3 errors.
+
+### Verdict
+
+1. **Trainable: yes.** QLoRA on the 4-bit base in MLX Python takes 20–50 s and ≤ 2.3 GB per run, encoder layers included. Training cost is not what limits P5.
+2. **Loads in Swift: yes, as an 8-bit fuse.** A 4-bit fuse silently drops the adapter. `q8` (8-bit adapted layers, per-layer quantization in config.json) gives the float result at +7% time and +34–93 MB. A zero adapter round-trips with identical output in q4 (bit for bit), q8 and f16.
+3. **Lower WER on the user's voice: not measurably from 4 min of read lines.** `me` moves by −2 to +1 words of 284 depending on the config (and the −2 includes an artefact). What the model learns is the references' conventions and specific terms, and it memorizes misread labels.
+
+**What this says about data.** Cohere already sits at ~4–5% on this voice. Of the 15 base errors on `me`, 6 are names (OmniRoute, Syncthing, LegacyScribe, GeometryNeuroscience), 3 are formatting ("p.m.", "doctor's") and 6 are single words, so the room left is mostly vocabulary. A term needs about one training sentence to carry over, which is what the rewrite's Vocabulary already does without training. Generic voice adaptation showed no gain at 231 s. To see whether more data helps, P5 first needs an eval set of natural dictation with verbatim references of ~2,000+ words (standard error ~0.5 point at 5%; `me` has 284). Training pairs must be verbatim: sent edits are content edits, and this spike shows mislabelled pairs are learned as given. A Cohere P5 is technically ready (train → q8 fuse → lsbench gate), but it should wait on that eval set and on tens of minutes of verbatim natural speech, and its first useful target is the user's jargon.
+
+Caveats: one run per set, one split, greedy decoding. Held-out loss was looked at when choosing between the 2- and 6-epoch decoder runs; `me` was only scored, never used for choosing. Rank, learning rate and the number of encoder layers were not swept. The learning curve uses one seed per point.
+
+## Synthetic dictations + DPO, 1.7B judged blind (2026-10-25)
+
+`tools/finetune/synth-dpo-plan.md`. 4,251 synthetic dictations were generated through OmniRoute (gpt-oss, style anchored on train-split dictations) and labelled on this Mac by qwen3.6:27b with the app's Clean prompt. `synth_filter.py` kept 3,574 (85%); its drops were a question lost 417, fluent text rewritten 154 (219 of 1,323 fluent ones, 17%), new content words 116 and length 18. That left 2,646 SFT items, 840 DPO and 88 synth-eval. 30 items anchored on a recording that wasn't the user's were excluded (`excluded.json`).
+
+- **qsynth (SFT)**: 522 real lines (the 262 dictations ×2, minus one excluded) + 2,646 synthetic, on the control recipe (batch 1 × accumulation 4, grad checkpoint, lr 1e-4, rank 8 on all layers, prompt masked, seed 17), 4,800 iterations. Best validation loss was 0.270 at 2,400 (qpara 0.340, control 0.338), and it rose to 0.45 by the end. Fused to 4-bit. Training took 26 min on the M5.
+- **qsynth-dpo**: qsynth answered the 840 DPO dictations greedy + 4 samples at temperature 0.7 (0.9 s an answer, 3,113 distinct). gpt-oss, spread over all seven free Groq keys, judged 733 dictations in 24 min. Faults whose quote wasn't in the answer were dropped (125 claims). That gave 259 pairs (dropped point 305, invented 90, question→statement 84, left uncleaned 37, garbled 11 fault tags); in 29 (11%) the chosen answer is the teacher's label. Mean chosen/rejected word ratio was 1.04, and 233 pairs were trained with 26 held out. Run 1 (sigmoid, beta 0.1, lr 1e-5) reached 1.0 train accuracy but 0.56–0.64 held out, and the NLL of the 30 real valid dictations went 0.321 → 0.494 by step 100, so no checkpoint passed the +0.03 gate. Run 2 (DPOP, delta 5, lr 5e-6, one epoch) kept step 50 (NLL +0.006; step 100 was +0.038). It changes 11 of the 40 eval answers. The 4-bit fuse kept the change (the 8-bit fuse changed 13 but ran at 0.72 s and 2.5 GB).
+
+Same judge brief as above (builder-opus, `judge5/`), 6 systems on the 40 held-out dictations:
+
+| System | faithful | clean | professional | structure | mean rank (1 best) | rank, 80+ words | wins | serious faults |
+|---|---|---|---|---|---|---|---|---|
+| gpt-oss-120b (pasted) | 4.53 | 4.92 | 4.83 | 4.40 | 2.27 | 1.78 | 17 | 4 |
+| Qwen3-4B, Clean prompt | 4.55 | 4.33 | 4.28 | 4.10 | 3.08 | 3.33 | 8 | 4 |
+| 1.7B qsynth-dpo | 4.65 | 4.33 | 4.33 | 4.35 | 3.20 | 2.44 | 8 | 4 |
+| 1.7B qsynth | 4.65 | 4.25 | 4.28 | 4.38 | 3.45 | 3.00 | 4 | 4 |
+| 1.7B Heavy + paragraphs (qpara) | 4.30 | 4.05 | 3.95 | 3.98 | 3.88 | 4.56 | 2 | 9 |
+| Qwen3-1.7B, untrained | 4.60 | 3.10 | 3.00 | 3.38 | 5.12 | 5.89 | 1 | 15 |
+
+`score.py` on the same 40:
+
+| Model | WER | "?" kept | new content words | dropped, 80+ words | length / pasted | long answers in one paragraph | median s | peak MB |
+|---|---|---|---|---|---|---|---|---|
+| qpara | 29.7 | 16/19 | 2.6% | 18.6% | 1.00 | 9/9 | 0.48 | 1,733 |
+| qsynth | 32.6 | 17/19 | 4.0% | 14.1% | 1.04 | 5/9 | 0.41 | 1,732 |
+| qsynth-dpo | 31.8 | 18/19 | 3.5% | 11.4% | 1.06 | 5/9 | 0.40 | 1,723 |
+
+- **The synthetic data closed the gap.** qpara made 9 faults; qsynth made 4, the same as the 4B, at the 1.7B's speed and memory. It also learnt paragraphs: 4 of 9 long dictations split, where the 4B and every earlier student split none.
+- **DPO helped a little.** Its mean rank went 3.45 → 3.20 and the long-dictation rank 3.00 → 2.44, with the same fault count. The kinds of fault changed: on dictations 25 and 40, qsynth's invented phrase and question turned into a statement became dropped points. 233 pairs carry a weak signal (held-out pair accuracy 0.55–0.66), and pushing further lowered the real dictations' likelihood.
+- **Level with the 4B, not past it.** Faults 4 vs 4, and mean rank 3.20 vs 3.08 is within one judge's noise. It ranks better on long dictations (2.44 vs 3.33) and is more faithful (4.65 vs 4.55). Two faults (dictations 26 and 36) are shared with qsynth and not fixed by DPO.
+- **WER points the wrong way again**: qpara has the lowest WER and the most faults.
+- **Verdict**: nothing ships; the 4B stays the on-device default. qsynth-dpo is the first 1.7B to match the 4B's fault count, so it is the candidate for 8 GB Macs (D4) if a second judging on synth-eval (100) holds.
+
+### Second judging: synth-eval (88 synthetic dictations, 2026-10-25)
+
+These are the 88 kept synth-eval dictations, never trained on. The reference is the 27B teacher's label. The 4B ran the app's current Clean prompt, paragraph rule included, through `lsbench rewrite` (mode `clean`); the students ran `chat` mode. Same judge brief, 5 systems, ranks 1–5 (`synth-eval/judge6/`):
+
+| System | faithful | clean | professional | structure | mean rank (1 best) | rank, 80+ words | wins | serious faults | long answers in one paragraph |
+|---|---|---|---|---|---|---|---|---|---|
+| qwen3.6:27b label (reference) | 4.93 | 4.78 | 4.86 | 4.65 | 2.10 | 1.83 | 41 | 1 | not counted |
+| 1.7B qsynth-dpo | 4.81 | 4.50 | 4.64 | 4.52 | 2.50 | 2.50 | 17 | 8 | 22/36 |
+| 1.7B qsynth | 4.76 | 4.47 | 4.61 | 4.49 | 2.59 | 2.81 | 20 | 9 | 23/36 |
+| Qwen3-4B, Clean prompt | 4.47 | 4.49 | 4.50 | 4.24 | 3.33 | 3.17 | 8 | 12 | 28/36 |
+| 1.7B qpara | 4.00 | 3.52 | 3.58 | 3.24 | 4.48 | 4.69 | 2 | 42 | 36/36 |
+
+`score.py` against the 27B label: WER 4B 20.6, qpara 16.3, qsynth 7.8, qsynth-dpo 7.5; "?" kept 70, 44, 75 and 76 of 77; new content words 9.7%, 1.2%, 0.6%, 0.7%; median 1.85 s for the 4B and 0.74–0.78 s for the students; peak 3.5 GB vs 1.7 GB.
+
+- **The students beat the 4B here**: 8 faults vs 12, mean rank 2.50 vs 3.33. They also beat it on faithfulness.
+- **The faults are different kinds.** The 4B's are mostly invented content (7 of 12): it answers the dictation instead of rewriting it (writes the Slack message, the ticket reply, a feature list, made-up timestamps) or changes a detail (the 16th → the 6th). The students' are self-corrections handled wrongly (7 of 8 for qsynth-dpo: "scratch that" chains left in, or a retracted detail kept). The synthetic set is full of self-corrections.
+- **DPO is a small, consistent gain**: rank 2.59 → 2.50 here and 3.45 → 3.20 on the real 40, with one fault fewer.
+- **Caveat**: these dictations come from the same generator and teacher as the students' training data, so this set flatters them. The 4B was not tuned on it. On the user's real dictations (above) the two are level.
+- **Verdict unchanged**: nothing ships. qsynth-dpo is the 1.7B candidate for 8 GB Macs (D4): level with the 4B on real dictations, ahead on synthetic ones, at half the memory and 2.4× the speed. The next data to add is real self-corrections.
+
+## Speaker cutoffs sweep (2026-10-25)
+
+The user's complaints about Notes speaker labels: (a) other people's speech labelled "You" while they aren't talking, (b) one person split into several speakers. Can tighter cutoffs fix them? `lsbench speakers <audio> [--chunk 30] [--truth 45-135,885-915,end30]` replays the Notes path: chunks cut by `NotesChunker`, Silero VAD, FluidAudio's diarizer, `NotesTurns.turns`, each turn's embedding cached to `bench/diarize/cutoffs/cache/`. A copy of `SpeakerRegistry.assign` with four knobs then runs over the turns, seeded with `Voiceprints/you.json`, read before and after `consolidated()` (a mirror of its stray rule agreed with the real one on all 216 rows). Swept: "You" cutoff 0.4/0.5/0.55/0.6, margin of "You" over the best other speaker 0/0.05/0.1 (0 = no check, as today), minimum turn speech to be "You" 0/1.5/3 s, same-speaker threshold 0.4/0.5/0.6, and whether a short unmatched turn may follow a "You" turn (today: yes). Full tables: `bench/diarize/cutoffs/*.md` and `.csv`. "Inside" is the user's truth windows (0:45–2:15, 14:45–15:15, the last 30 s); the user talked over other speakers there, so inside-window turns are mixed voices and "You in" is a relative measure, not a recall.
+
+| Recording | Turns | "You" at today's defaults (0.4 / no margin / 0 s / 0.5) | Speakers heard, before → after `consolidated()` |
+|---|---|---|---|
+| `hackaroo-qa.m4a` (18 min) | 117 | 62 s inside the windows, **0 s outside** | 8 → 6 (6 with 20 s or more) |
+| `qa-10min.wav` | 57 | 58 s inside, **0 s outside** | 6 → 6 (5 with 20 s or more) |
+
+`qa-10min.wav` is the first 10 minutes of the same recording (waveforms correlate 0.9999 over the sampled stretches), so only its 0:45–2:15 window applies; its speaker counts and "You" seconds are the same material, not a second meeting.
+
+- **Complaint (a) doesn't show up here.** No turn of other voices reaches the voiceprint at 0.4 in either file; the highest outside the windows are 0.39 (the organiser, 35.9–45.6 s), 0.37 and 0.31. There is nothing to remove: every combination has 0 s of false "You", before and after consolidation. The sweep can only show what a tighter gate costs.
+- **A tighter gate costs the user's real speech.** The user's two long turns inside the windows score 0.66 and 0.51 on the m4a (0.52 and 0.47 on the WAV of the same audio, so the scores move with decoding alone). Cutoff 0.5 keeps both on the m4a (62 s) and half on the WAV (29 of 58 s: the 0.52 turn stays, the 0.47 one goes). 0.55 and 0.6 keep 34 s on the m4a and 0 on the WAV. A margin of 0.05 over the best other speaker keeps 4 s on the m4a and 0 on the WAV: the user's turns carry the remote voice they talk over, so "You" barely beats it. A minimum of 1.5 or 3 s costs 1.3 s (62 → 61) and changes nothing else. Forbidding a short unmatched turn to follow a "You" turn changed no number in any of the 216 rows per file.
+- **Complaint (b) is the same-speaker threshold, and `consolidated()` already absorbs it here.** Before consolidation 0.4 gives 6 speakers, 0.5 (today) 8, 0.6 10 on `hackaroo-qa`; after it all three give 6, and 6 speakers with 20 s or more at every setting: the extra ones are strays that merge back. The real count is about 5–6. 0.4 gets there without relying on the display merge and left the count of real voices (20 s+) unchanged, but there's no ground truth for two voices wrongly merged, so a lower threshold isn't shown to be safe. Making strays join "You" only at the "You" cutoff (the `after*` columns) raises the count after consolidation on `hackaroo-qa` (6 → 8 at 0.5 and above with same-speaker 0.5; up to 9 across the grid) and fixes no false "You", since there were none.
+- **Reading:** the best combination here is today's "You" gate (0.4, no margin, no minimum) with the same-speaker threshold lowered to 0.4: false "You" 0 s, real speech 62 s kept, 6 speakers before and after consolidation. It doesn't fix a complaint this recording doesn't contain. Nothing in the sweep fixes (a) without losing speech; the 0.51-scoring user turn sits only 0.11 above the 0.39 organiser turn, so a cutoff between them can't be set from two meetings. The false "You" the user sees was not reproduced: the next check should be a session where it happened (the turn embeddings of that session, `lsbench speakers` on its audio; Notes keep no audio, so it needs a recording made for the purpose), and one with the user's own voice in the room rather than muted on Zoom. Not tried: the 3 s new-speaker rule, `consolidated()`'s 30 s / 20% stray bounds, named voiceprints seeding the registry.
+
+## Who vs FluidAudio diarizer (2026-10-25)
+
+Benchmark only; nothing in the app changes. Desert Ant Labs' Who (`desert-ant-core` 4.1.0, product `Who`, fp16 Core ML weights, 84 MB in `Models/who/fp16`) against FluidAudio's `DiarizerManager` (pyannote segmentation + WeSpeaker, what Notes uses per 30 s chunk), both over the whole file with a temporary `lsbench diarize --engine fluid|who <audio> --asr parakeet:v3`. After this run the bench code, the package and Who's weights were removed; only these results and the outputs remain. Outputs (speaker table, speaker-to-speaker cosines, labelled transcript) are in `~/Library/Application Support/LegacyScribe/bench/diarize/who/` (`hackaroo-{fluid,who}.txt`, `qa10-{fluid,who}.txt`). Each speaker's cosine to the user's voiceprint (`you.json`, WeSpeaker 256-d) comes from FluidAudio's WeSpeaker on that speaker's turns of 1 s or more, the same way for both engines. M5, Release build.
+
+**License.** Not "none", and not open source: the Desert Ant Labs Source-Available License 1.0 (`license.desertant.com/1.0`; the repo's `LICENSE.md` is a pointer). Free below 100,000 monthly active devices per platform per model, credit ("Powered by Desert Ant Labs") required in the app, no training a competing model on outputs or logs, no redistributing the models on their own; section 4 explicitly allows benchmarking. The SDK asks Desert Ant's license server for a monthly license when the model loads (random install id, model, SDK version, bundle id; no audio or output) and carries on if that fails. With the network denied (`sandbox-exec (deny network*)`) the model loaded from `Models/who` and gave identical output. The license call alone would break Private mode's zero sockets in the app.
+
+| | FluidAudio | Who |
+|---|---|---|
+| Hackaroo Q&A (18.2 min): speakers found | 6 | 7 |
+| Hackaroo: wall time (warm) | 4.1 s (269x) | 1.4 s (767x) |
+| 10-min excerpt (`qa-10min.wav`): speakers found | 5 | 5 |
+| 10-min excerpt: wall time (warm) | 2.2 s (276x) | 0.8 s (747x) |
+| Model first load | 0.1 s | 221 s once (download + Core ML compile), 0.1-0.2 s after |
+| Peak footprint (Hackaroo, warm; includes the 369 MB the WeSpeaker embedder and decoded audio put in the process before diarizing) | 636 MB | 636 MB (1,537 MB during the first compile) |
+| Speakers sharing one voice (mutual cosine ≥ 0.5) on Hackaroo | S1 + S4 (0.50), organizer | S4 + S6 + S7 (0.66 / 0.61 / 0.60), the nurse practitioner |
+| Seconds in the smallest speakers | S6 2.7 s ("Oh."), S5 18.4 s | S7 7.5 s, S6 13.8 s, S5 44 s |
+| Best match to the user's voiceprint (speaker mean) | S5 0.68 (18 s); S4 0.45 mixes the user into the organizer | S5 0.78 (44 s) |
+| 0:48-2:10 (user over the rundown): seconds in the user-like speaker / in the organizer's | 7 / 75 (user and organizer share S4) | 38 / 82 (separate overlapping lanes) |
+
+Speaker seconds on Hackaroo, Fluid: S2 416 (professor), S3 222 (nurse practitioner), S1 146, S4 98, S5 18, S6 3. Who: S2 529 (professor), S4 201 (nurse practitioner), S1 147, S3 145, S5 44, S6 14, S7 8.
+
+**Reading.**
+- Neither keeps everyone as one speaker, and the user's complaint is not fixed by swapping. On the 18-min file the professor and the nurse practitioner are one stable speaker in both. FluidAudio leaves the organizer as two clusters (S1 and S4, the way the earlier run did) and a 2.7 s "Oh." as its own speaker. Who keeps most of the organizer's rundown together with the opening exchange (S3, 0:23-2:50, again at 17:49) but still puts the middle-of-the-call voice that answers "I'll find it in a minute and drop the link" in a separate S1 (cosine to S3 only 0.32, so it may be a different person; the transcripts can't settle it).
+- Who splits the nurse practitioner: S6 and S7 (21 s, 18 turns, mostly "Right.", "Yeah" and the 15:05 "when it starts to do it, hospitals spending so much money") score 0.60-0.66 against her main cluster S4. That is 2 phantom speakers FluidAudio doesn't have there; its own fragment S5 (18 s, back-channels at 15:00 and 18:06) is one. On the 10-min excerpt Who's S5 (61 turns, 17.5 s of one-word turns) is the professor again (0.68 to S2) and FluidAudio splits the organizer into S1 + S4 (0.69). Both give 5 speakers there; the real count is 4-5.
+- Where Who is better: it returns overlapping turns, so the user talking over the organizer at 0:48-2:10 gets a lane of its own (S5: "I agree with that" 1:38, "This is a test" 1:42, "This is speaker one by the way" 1:56, voiceprint 0.71-0.76), where FluidAudio folds the user into the organizer's S4 (mean 0.45). The cost is that the overlapped audio is transcribed twice, so S5's 0:48-1:22 text repeats the organizer's words. It misses the user's 14:55-15:12 aside as one speaker: S6 (0.57, "for this test and find a space"), S7 and part of S4 share it. FluidAudio gets the same stretch as S1 0.40 and S5 0.57 plus S3. The closing "thank you" went to Who S3 (0.18) and FluidAudio S5 (0.27); neither finds the user there.
+- Speed: about 3x faster than FluidAudio's diarizer (1.4 s vs 4.1 s on 18 min) and 84 MB on disk, but it caps at 4 speakers per 5-minute section and exposes no embeddings, so it can't feed `SpeakerRegistry`, the voiceprint, or named speakers as the app works today. As a replacement it would also mean the per-chunk live use in Notes (30 s chunks) is untested: it is built for whole recordings.
+
+**Verdict.** On this Q&A Who does not keep one person as one speaker better than FluidAudio: it finds 7 against 6 (the 5-6 real), mainly by splitting one person into three clusters, and both leave the organizer in two. Its one clear gain is an overlap-aware lane for the user. Not worth adopting on this evidence; a hand-labelled reference (who speaks when, scored as DER) is needed before any claim about the 12.6% vs 19.4% AMI figures.
+
+## Speaker grouping and identity on AMI (2026-11-09)
+
+Why: Notes labelled other people "You" and confused people across conversations. Data: AMI ES2004, IS1009 and TS3003, meetings a-d (12 meetings, one far microphone, about 4 speakers each), with reference speakers from pyannote's AMI setup. `lsbench speaker-engines` writes each engine's turns; the scoring scripts and full tables are in `<data root>/bench/diarize/ami/scripts/` (`eval-grouping.txt`, `identity-results.md`).
+
+Grouping (share of speech given to the right speaker after best label matching):
+
+| Pipeline | Accuracy (worst meeting) | Labels (truth 3.9) |
+|---|---|---|
+| Today: `DiarizerManager` per 30 s chunk + `SpeakerRegistry` | 76.8% (69%) | 6.7 |
+| Same at `clusteringThreshold` 0.5 | 77.7% (69%) | 7.7 |
+| 2 s windows, hop 1 s, chunk AHC 0.4, session AHC 0.5, clusters under 20 s merged | 84.6% (72%) | 4.8 |
+| Chunk AHC 0.5, session AHC 0.4 | 82.6% (61%) | 4.0 |
+| Whole-file offline VBx (not usable live: needs the whole recording) | 85.8% (75%) | 3.8 |
+
+These grouping settings were picked on the same 12 meetings. Rejected: `offline30` (worse, slower), `fluid30:0.85` (worse), `lseend:ami` (one label for all of ES2004a, 46%; other variants untried).
+
+Identity (held out by series, today vs windows + cluster-level identification at cutoff 0.45, margin 0.08): false "You" 7.2% → 4.4%, missed "You" 21.0% → 15.3%, speech labelled as the wrong remembered person 11.8% → 8.2%.
+
+Open: on the one real recording (`hackaroo-qa.m4a`), seconds labelled "You" inside / outside the user's noted windows were 62 / 0 today and 107 / 49 with the new method. The user's cluster scores 0.51 and probably mixes the user with an organizer they talked over, and the windows contain organizer speech too, so neither number is clean. A per-turn veto lost 1.13-1.22 s of real "You" per false second removed on AMI and was not adopted. `SpeakerGrouping` (HexCore) matches the Python on all 12 meetings and is not wired into Notes until recordings from "Keep the next session's audio" settle this (`lsbench speaker-grouping`).

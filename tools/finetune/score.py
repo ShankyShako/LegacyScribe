@@ -4,9 +4,14 @@ usage: score.py eval.jsonl report.json [report.json ...] [--md side-by-side.md]
 
 Per model: word error rate against the reference with case and punctuation ignored (did it keep
 the same words?), the same with case and punctuation kept (did it format the same way?), answers
-the app would refuse, empty answers, and median seconds per dictation.
+the app would refuse, empty answers, and median seconds per dictation. A second table checks the
+answer against what was heard: "?" kept (the reference's question marks the answer also has), new
+content words (share of the answer's content words that appear nowhere in the transcript), content
+words dropped on dictations of 80+ words, and the median length against the reference.
 """
-import json, re, statistics, sys
+import json, os, re, statistics, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from textstats import content, dropped_content, new_content
 
 def words(text, keep_format):
     if keep_format:
@@ -44,6 +49,19 @@ for rep in reports:
     print(f"{rep['model'][:40]:40} {error_rate(outs, refs, False):6.1f} {error_rate(outs, refs, True):6.1f} "
           f"{sum(bool(r.get('rejected') or r.get('truncated')) for r in res):8d} {sum(not o.strip() for o in outs):6d} "
           f"{statistics.median(r['seconds'] for r in res):9.2f} {rep['peakFootprintMB']:8.0f}")
+
+print(f"\n{'model':40} {'? kept':>7} {'new cw %':>9} {'dropped 80+ %':>14} {'len/ref':>8}")
+asked = sum(e["reference"].count("?") for e in evals)
+long = [k for k, e in enumerate(evals) if len(e["transcript"].split()) >= 80]
+for rep in reports:
+    outs = [e["transcript"] if r.get("truncated") or r.get("rejected") else r["output"] for e, r in zip(evals, rep["results"])]
+    kept_q = sum(min(o.count("?"), e["reference"].count("?")) for o, e in zip(outs, evals))
+    new = sum(len(new_content(o, e["transcript"])) for o, e in zip(outs, evals))
+    total = sum(len(content(o)) for o in outs)
+    lost = [dropped_content(outs[k], evals[k]["transcript"]) for k in long]
+    ratio = statistics.median(len(o.split()) / max(len(e["reference"].split()), 1) for o, e in zip(outs, evals))
+    print(f"{rep['model'][:40]:40} {kept_q:3d}/{asked:<3d} {100 * new / max(total, 1):9.1f} "
+          f"{100 * sum(len(d) for d, _ in lost) / max(sum(len(a) for _, a in lost), 1):14.1f} {ratio:8.2f}")
 
 if md:
     with open(md, "w") as f:

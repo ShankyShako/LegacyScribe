@@ -16,6 +16,10 @@ import Tokenizers
 // gives another line; it is decoded greedily, as its model card asks. A "chat" sample sends its "system" text and
 // the transcript as the user message, greedy too (for fine-tuned models trained on that shape). "append" adds
 // text to the end of a clean/prompt sample's system message.
+//
+// Sampling (for building preference pairs): `--temperature T` samples at T instead of greedy/0.2 (the length cap and
+// the repetition-penalty retry stay), `--seed S` seeds MLXRandom once at start, and `--repeat N` generates N answers
+// per sample in a row (each result carries its `sample` index, 0-based). None of them changes a default run.
 
 struct RewriteSample: Codable {
     let mode: String
@@ -73,6 +77,8 @@ struct RewriteResult: Codable {
     let rejected: String?
     let output: String
     let reference: String?
+    /// 0-based answer index under `--repeat`; nil (left out of the JSON) without it.
+    let sample: Int?
 }
 
 struct RewriteReport: Codable {
@@ -110,8 +116,11 @@ func runRewriteBench(_ args: [String]) async throws {
         return args[i + 1]
     }
     guard let modelPath = option("--model"), let samplesPath = option("--samples") else {
-        throw BenchError.usage("usage: lsbench rewrite --model DIR --samples FILE.jsonl [--json FILE] [--no-think]")
+        throw BenchError.usage("usage: lsbench rewrite --model DIR --samples FILE.jsonl [--json FILE] [--no-think] [--temperature T] [--seed S] [--repeat N]")
     }
+    let temperature = option("--temperature").flatMap(Float.init)
+    let repeatCount = option("--repeat").flatMap(Int.init)
+    guard (repeatCount ?? 1) >= 1 else { throw BenchError.usage("--repeat needs a number of at least 1") }
     let noThink = args.contains("--no-think")
     // --messages FILE: write each sample's chat messages as JSON lines and stop (to send them to another endpoint).
     if let messagesPath = option("--messages") {
@@ -131,8 +140,10 @@ func runRewriteBench(_ args: [String]) async throws {
     let loadSeconds = (ContinuousClock.now - loadStart).seconds
     print(String(format: "%@  load %.2f s", modelDir.lastPathComponent, loadSeconds))
 
+    if let seed = option("--seed").flatMap(UInt64.init) { MLXRandom.seed(seed) }
+
     var results: [RewriteResult] = []
-    for sample in samples {
+    for (sample, index) in samples.flatMap({ s in (0 ..< (repeatCount ?? 1)).map { (s, $0) } }) {
         guard let (messages, rejection) = sample.request() else { continue }
         let templateValues: [String: any Sendable]? = noThink ? ["enable_thinking": false] : nil
         let start = ContinuousClock.now
@@ -140,7 +151,7 @@ func runRewriteBench(_ args: [String]) async throws {
         // one retry with repetition penalty 1.1, as on-device notes do.
         let greedy = ["s1", "chat"].contains(sample.mode)
         let words = sample.transcript.split(separator: " ").count
-        var parameters = GenerateParameters(maxTokens: greedy ? words * 5 / 2 + 64 : 4096, temperature: greedy ? 0 : 0.2)
+        var parameters = GenerateParameters(maxTokens: greedy ? words * 5 / 2 + 64 : 4096, temperature: temperature ?? (greedy ? 0 : 0.2))
         var (text, info) = try await generate(messages, templateValues, parameters, container)
         var retried = false
         if greedy, info?.stopReason == .length {
@@ -161,7 +172,8 @@ func runRewriteBench(_ args: [String]) async throws {
             retried: retried,
             rejected: rejection(output),
             output: output,
-            reference: sample.reference
+            reference: sample.reference,
+            sample: repeatCount == nil ? nil : index
         )
         results.append(result)
         print(String(format: "%-6@ %4d words  %5.2f s  prompt %4d tok  out %4d tok @ %.0f tok/s%@%@",

@@ -198,6 +198,12 @@ do {
         try await runAlignBench(Array(CommandLine.arguments.dropFirst(2)))
     } else if CommandLine.arguments.dropFirst().first == "coach" {
         try await runCoachBench(Array(CommandLine.arguments.dropFirst(2)))
+    } else if CommandLine.arguments.dropFirst().first == "speaker-engines" {
+        try await runSpeakerEnginesBench(Array(CommandLine.arguments.dropFirst(2)))
+    } else if CommandLine.arguments.dropFirst().first == "speaker-grouping" {
+        try await runSpeakerGroupingBench(Array(CommandLine.arguments.dropFirst(2)))
+    } else if CommandLine.arguments.dropFirst().first == "speakers" {
+        try await runSpeakersBench(Array(CommandLine.arguments.dropFirst(2)))
     } else if CommandLine.arguments.dropFirst().first == "voice" {
         try await runVoiceBench(Array(CommandLine.arguments.dropFirst(2)))
     } else if CommandLine.arguments.dropFirst().first == "live" {

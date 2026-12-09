@@ -35,11 +35,15 @@ else:
     answers = [p["reference"] for p in pool]
 
 valid_ids = set(p["id"] for p in random.Random(16).sample(pool, VALID))
+# Dictations that aren't the user's speech (excluded.json beside the pool) are left out after the valid
+# split is drawn, so the split stays the same as every earlier build's.
+excl_path = os.path.join(os.path.dirname(os.path.abspath(args[0])), "excluded.json")
+excluded = set(json.load(open(excl_path))["dictations"]) if os.path.exists(excl_path) else set()
 os.makedirs(out, exist_ok=True)
 counts = {"train": 0, "valid": 0, "skipped": 0}
 with open(os.path.join(out, "train.jsonl"), "w") as t, open(os.path.join(out, "valid.jsonl"), "w") as v:
     for p, answer in zip(pool, answers):
-        if not answer or not answer.strip():
+        if not answer or not answer.strip() or p["id"] in excluded:
             counts["skipped"] += 1
             continue
         split = "valid" if p["id"] in valid_ids else "train"
