@@ -64,10 +64,21 @@ struct NotesEchoFilterTests {
 	}
 
 	@Test
+	func aReplySaidOverTheFarSideThatReusesTheirWordsIsKept() {
+		let mac = [piece(0, 5, "We can ship the release on Friday.")]
+		let reply = [piece(0.5, 5, "No, we cannot ship the release on Friday.")]
+		#expect(NotesEchoFilter.echoes(mic: reply, mac: mac).isEmpty)
+		// The same words, shuffled, are not a replay either.
+		#expect(!NotesEchoFilter.isEcho(mic: "Friday on release the ship can we", mac: ["We can ship the release on Friday."]))
+	}
+
+	@Test
 	func overlappingMacTurnsArePooled() {
 		let mac = [piece(0, 3, "Can you hear me?"), piece(3, 6, "Yes, loud and clear.")]
 		let mic = [piece(0, 6, "can you hear me yes loud and clear")]
 		#expect(NotesEchoFilter.echoes(mic: mic, mac: mac) == [0])
+		// Pooled in time order, whatever order the turns come in.
+		#expect(NotesEchoFilter.echoes(mic: mic, mac: mac.reversed()) == [0])
 	}
 
 	@Test

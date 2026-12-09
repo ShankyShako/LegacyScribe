@@ -278,6 +278,9 @@ actor NotesEngine {
 	/// Decides when a mic-only session should offer Mac audio; its output observer lives for the capture.
 	private var suggestion = MacAudioSuggestionWatch()
 	private var outputObserver: OutputObserver?
+	/// The default output while a session captures (`.unknown` otherwise). On headphones the mic can't hear
+	/// the Mac, so no mic turn is dropped as echo: a wrong guess then keeps a duplicate, never loses speech.
+	private var output: OutputKind = .unknown
 
 	private var capture: NotesCaptureController?
 	private var capturingID: String?
@@ -404,6 +407,7 @@ actor NotesEngine {
 			Task { await self?.outputChanged(kind) }
 		}
 		outputObserver = observer
+		output = CoreAudioProps.outputKind(of: CoreAudioProps.defaultOutputDevice)
 		observer.start()
 		let labelSpeakers = hexSettings.notesSpeakerLabels
 		Task { [voice, speakers, logger] in
@@ -456,6 +460,7 @@ actor NotesEngine {
 		published.reset()
 		outputObserver?.stop()
 		outputObserver = nil
+		output = .unknown
 		update(id) {
 			$0.stage = .transcribing
 			$0.endedAt = Date()
@@ -474,6 +479,7 @@ actor NotesEngine {
 		published.reset()
 		outputObserver?.stop()
 		outputObserver = nil
+		output = .unknown
 		sessions[id] = nil
 		transcripts[id] = nil
 		registries[id] = nil
@@ -493,6 +499,7 @@ actor NotesEngine {
 	}
 
 	private func outputChanged(_ kind: OutputKind) {
+		output = kind
 		if kind == .headphones { suggestion.outputBecameHeadphones() }
 	}
 
@@ -787,7 +794,7 @@ actor NotesEngine {
 			(turn.speech.map(\.lowerBound).min() ?? turn.range.lowerBound) ..< (turn.speech.map(\.upperBound).max() ?? turn.range.upperBound)
 		}
 		let micHeard = heard.indices.filter { heard[$0].item.isMic }
-		let echoes = NotesEchoFilter.echoes(
+		let echoes = output == .headphones ? [] : NotesEchoFilter.echoes(
 			mic: micHeard.map { NotesEchoFilter.Piece(range: span(heard[$0].item.turn), text: heard[$0].text) },
 			mac: heard.filter { !$0.item.isMic }.map { NotesEchoFilter.Piece(range: span($0.item.turn), text: $0.text) }
 		)
