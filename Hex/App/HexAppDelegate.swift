@@ -208,7 +208,7 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 
 	// MARK: - Move to Applications
 
-	/// A copy run from the disk image loses its permissions and can't update itself, so offer to move it.
+	/// Offer to move a copy running from the disk image so it can update itself.
 	private func offerMoveToApplications() {
 		#if !DEBUG
 		let source = Bundle.main.bundleURL
@@ -217,26 +217,36 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 		NSApp.activate(ignoringOtherApps: true)
 		let alert = NSAlert()
 		alert.messageText = "Move LegacyScribe to Applications?"
-		alert.informativeText = "LegacyScribe is running from the disk image. Move it to your Applications folder so it keeps its permissions and can update itself."
+		alert.informativeText = "LegacyScribe is running from the disk image. Move it to your Applications folder so it can update itself. If LegacyScribe is already open from Applications, that copy is quit first, and a Notes session it is recording is saved."
 		alert.addButton(withTitle: "Move to Applications")
 		alert.addButton(withTitle: "Not Now")
 		guard alert.runModal() == .alertFirstButtonReturn else { return }
 		let fm = FileManager.default
 		let destination = URL(fileURLWithPath: "/Applications/LegacyScribe.app")
-		// Copied under a temporary name first: the installed copy is trashed only once the new
-		// one is complete, so a failed copy never leaves Applications without the app.
-		let staging = URL(fileURLWithPath: "/Applications/.LegacyScribe-moving.app")
+		if let installedBuild = Bundle(url: destination)?.infoDictionary?["CFBundleVersion"] as? String,
+		   let currentBuild = Bundle.main.infoDictionary?["CFBundleVersion"] as? String,
+		   installedBuild.compare(currentBuild, options: .numeric) == .orderedDescending {
+			let newerAlert = NSAlert()
+			newerAlert.messageText = "The installed copy of LegacyScribe is newer"
+			newerAlert.informativeText = "Applications contains build \(installedBuild). This copy is build \(currentBuild). Do you want to replace the newer installed copy?"
+			newerAlert.addButton(withTitle: "Keep installed copy")
+			newerAlert.addButton(withTitle: "Replace anyway")
+			guard newerAlert.runModal() == .alertSecondButtonReturn else { return }
+		}
+		// Stage on the destination volume before atomically replacing an installed copy.
+		let staging = destination.deletingLastPathComponent()
+			.appendingPathComponent(".LegacyScribe-moving-\(UUID().uuidString).app")
 		do {
-			try? fm.removeItem(at: staging)
 			try fm.copyItem(at: source, to: staging)
 			// The user already chose to open this copy, so the one in Applications shouldn't be
 			// stopped by Gatekeeper again (what LetsMove does too).
 			Self.removeQuarantine(at: staging)
 			Self.quitOtherInstances(at: destination)
 			if fm.fileExists(atPath: destination.path) {
-				try fm.trashItem(at: destination, resultingItemURL: nil)
+				_ = try fm.replaceItemAt(destination, withItemAt: staging)
+			} else {
+				try fm.moveItem(at: staging, to: destination)
 			}
-			try fm.moveItem(at: staging, to: destination)
 			let config = NSWorkspace.OpenConfiguration()
 			config.createsNewApplicationInstance = true
 			NSWorkspace.shared.openApplication(at: destination, configuration: config) { _, error in
@@ -264,7 +274,7 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 	}
 
 	/// Quits a copy already running from Applications (same bundle ID, another process), waiting
-	/// up to 5 s, so it isn't trashed from under itself and doesn't run beside the new one.
+	/// up to 5 s, so it isn't replaced from under itself and doesn't run beside the new one.
 	private static func quitOtherInstances(at destination: URL) {
 		guard let bundleID = Bundle.main.bundleIdentifier else { return }
 		let ownPID = ProcessInfo.processInfo.processIdentifier

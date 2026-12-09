@@ -585,10 +585,14 @@ actor NotesEngine {
 	}
 
 	/// After a chunk's transcript line is committed: delete its files, or move them to `kept-audio/` for a session
-	/// that opted in. A failed move logs and deletes; it never blocks the commit. Order of `files` is kept (wake file last).
+	/// that opted in (Debug only). A failed move logs and deletes; it never blocks the commit. Order of `files` is kept (wake file last).
 	private func removeOrKeep(_ files: [URL], id: String, folder: NotesSessionFolder) {
 		let fm = FileManager.default
+		#if DEBUG
 		let keep = (sessions[id] ?? folder.loadManifest())?.keepAudio == true
+		#else
+		let keep = false
+		#endif
 		for file in files where fm.fileExists(atPath: file.path) {
 			guard keep else { fm.removeItemIfExists(at: file); continue }
 			do {

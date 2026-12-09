@@ -592,7 +592,9 @@ private extension TranscriptionFeature {
         if case let .keyboard(keyEvent) = inputEvent, isNotesRecording, keyEvent.key == .a,
            keyEvent.modifiers.matchesExactly([.control, .option])
         {
-          Task { await send(.notesToggleMacAudio) }
+          if !keyEvent.isRepeat {
+            Task { await send(.notesToggleMacAudio) }
+          }
           return true
         }
 
