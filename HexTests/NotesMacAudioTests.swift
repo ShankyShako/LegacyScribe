@@ -89,7 +89,7 @@ final class NotesMacAudioTests: XCTestCase {
     let store = makeStore(source: .microphoneAndMac, calls: calls)
 
     await store.send(.macAudio(.state(.silent)))
-    XCTAssertEqual(store.state.notice?.notice, .notesProblem(TranscriptionFeature.macAudioBlockedMessage))
+    XCTAssertEqual(store.state.notice?.notice, .notesProblem(TranscriptionFeature.macAudioSilentMessage))
     XCTAssertEqual(store.state.notesRecording?.source, .microphoneAndMac)
     await store.finish()
     XCTAssertTrue(calls.value.isEmpty)
@@ -107,6 +107,44 @@ final class NotesMacAudioTests: XCTestCase {
     XCTAssertEqual(store.state.notesRecording?.source, .microphoneAndMac)
     await store.finish()
     XCTAssertTrue(calls.value.isEmpty)
+  }
+
+  /// The tap died in a mic + Mac session: the mic keeps recording and Mac audio can be added again.
+  func testFailedTapWithTheMicFallsBackToTheMic() async {
+    let calls = LockIsolated<[Bool]>([])
+    let store = makeStore(source: .microphoneAndMac, calls: calls)
+
+    await store.send(.macAudio(.state(.failed("Mac audio couldn't start: x"))))
+    XCTAssertEqual(store.state.notice?.notice, .notesProblem("Mac audio couldn't start: x"))
+    XCTAssertEqual(store.state.notesRecording?.source, .microphone)
+    await store.finish()
+    XCTAssertTrue(calls.value.isEmpty)
+  }
+
+  /// The tap died in a Mac-only session: nothing is recording, so the session stops and says why.
+  func testFailedTapWithoutTheMicStopsTheSession() async {
+    let calls = LockIsolated<[Bool]>([])
+    let stopped = LockIsolated(false)
+    let store = makeStore(source: .macOnly, calls: calls, stopped: stopped)
+
+    await store.send(.macAudio(.state(.failed("Mac audio couldn't start: x"))))
+    XCTAssertNil(store.state.notesRecording)
+    XCTAssertEqual(store.state.notice?.notice, .notesProblem("Mac audio couldn't start: x"))
+    await store.finish()
+    XCTAssertTrue(stopped.value)
+  }
+
+  /// A Mac-only failure before the session had its ID: the stop waits for it and still says why.
+  func testFailedTapWhileStartingStopsOnceStarted() async {
+    let calls = LockIsolated<[Bool]>([])
+    let store = makeStore(source: .macOnly, calls: calls, id: nil)
+
+    await store.send(.macAudio(.state(.failed("Mac audio couldn't start: x"))))
+    XCTAssertEqual(store.state.notesRecording?.stopRequested, true)
+    await store.send(.notesStarted("2026-11-08-100000"))
+    XCTAssertNil(store.state.notesRecording)
+    XCTAssertEqual(store.state.notice?.notice, .notesProblem("Mac audio couldn't start: x"))
+    await store.finish()
   }
 
   func testNoticeStrings() {
@@ -131,7 +169,9 @@ final class NotesMacAudioTests: XCTestCase {
     source: NotesRecordSource,
     calls: LockIsolated<[Bool]>,
     recording: Bool = true,
-    dismissed: Bool = false
+    dismissed: Bool = false,
+    id: String? = "2026-11-08-100000",
+    stopped: LockIsolated<Bool> = LockIsolated(false)
   ) -> TestStoreOf<TranscriptionFeature> {
     var settings = HexSettings()
     settings.contextTermsEnabled = false
@@ -143,7 +183,7 @@ final class NotesMacAudioTests: XCTestCase {
       transcriptionHistory: Shared(value: TranscriptionHistory())
     )
     if recording {
-      state.notesRecording = NotesRecording(id: "2026-11-08-100000", startedAt: Date(timeIntervalSince1970: 1_000), source: source)
+      state.notesRecording = NotesRecording(id: id, startedAt: Date(timeIntervalSince1970: 1_000), source: source)
       state.notesRecording?.suggestionsDismissed = dismissed
     }
     let store = TestStore(initialState: state) {
@@ -151,6 +191,10 @@ final class NotesMacAudioTests: XCTestCase {
     } withDependencies: {
       $0.date.now = Date(timeIntervalSince1970: 1_100)
       $0.notes.setMacAudio = { on in calls.withValue { $0.append(on) } }
+      $0.notes.stop = { stopped.setValue(true) }
+      $0.notes.discard = {}
+      $0.soundEffects.play = { _ in }
+      $0.sleepManagement = SleepManagementClient(preventSleep: { _ in }, allowSleep: {})
     }
     store.exhaustivity = .off
     return store

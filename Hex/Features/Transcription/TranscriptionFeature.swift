@@ -308,7 +308,11 @@ struct TranscriptionFeature {
 
       case let .notesStarted(id):
         state.notesRecording?.id = id
-        return state.notesRecording?.stopRequested == true ? handleNotesStop(&state) : .none
+        guard state.notesRecording?.stopRequested == true else { return .none }
+        let failure = state.notesRecording?.stopFailureMessage
+        let stop = handleNotesStop(&state)
+        if let failure { state.showNotice(.notesProblem(failure)) }
+        return stop
 
       case let .notesStartFailed(message):
         state.notesRecording = nil
@@ -420,6 +424,7 @@ struct TranscriptionFeature {
 
 extension TranscriptionFeature {
   /// Shown when the Mac-audio tap hears only zeros: the permission was never given, or was revoked since.
+  static let macAudioSilentMessage = "No sound from the Mac for a minute"
   static let macAudioBlockedMessage =
     "No sound from the Mac: check that LegacyScribe is allowed under Privacy & Security > Screen & System Audio Recording"
 }
@@ -806,7 +811,7 @@ private extension TranscriptionFeature {
       case .starting:
         return .none
       case .off:
-        // The tap couldn't start: don't leave "Adding Mac audio…" up.
+        // The Mac track was turned off: clear any pending "Adding Mac audio…" notice.
         guard session.addingMac else { return .none }
         state.notesRecording?.addingMac = false
         state.notesRecording?.source = .microphone
@@ -822,7 +827,24 @@ private extension TranscriptionFeature {
       case let .outputChanged(kind):
         state.notesRecording?.output = kind
         return .none
-      case .silent, .blocked:
+      case let .failed(message):
+        state.notesRecording?.addingMac = false
+        if !session.source.hasMic {
+          // A failure can arrive before notesStarted supplies the session ID.
+          state.notesRecording?.stopFailureMessage = message
+          let stop = handleNotesStop(&state)
+          state.showNotice(.notesProblem(message))
+          return stop
+        }
+        // The mic keeps recording; the capture controller dropped the Mac track.
+        state.notesRecording?.source = .microphone
+        state.showNotice(.notesProblem(message))
+        return .none
+      case .silent:
+        state.notesRecording?.addingMac = false
+        state.showNotice(.notesProblem(Self.macAudioSilentMessage))
+        return .none
+      case .blocked:
         // Zeros while another app plays: the permission may be missing or revoked, or the call is just quiet
         // (a muted call keeps the output running). Said, but the Mac track keeps recording, so a quiet start
         // or a permission granted after the prompt loses nothing; a track of zeros costs only silent chunks.
@@ -880,6 +902,8 @@ struct NotesRecording: Equatable {
   var suggestionsDismissed = false
   /// A stop that came while the session was still starting.
   var stopRequested = false
+  /// Preserved until a stop requested during startup can finish.
+  var stopFailureMessage: String?
 }
 
 /// A dictation cancelled with Esc (while recording or transcribing), kept so Undo can finish it.

@@ -263,6 +263,17 @@ final class MacAudioTap: @unchecked Sendable {
 		return status == noErr && object != kAudioObjectUnknown ? [object] : []
 	}
 
+	/// The number of buffers a device's IOProc gets on its input side (0 if it can't be read).
+	private static func inputBufferCount(_ device: AudioObjectID) -> Int {
+		var address = CoreAudioProps.address(kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput)
+		var size = UInt32(0)
+		guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0 else { return 0 }
+		let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+		defer { raw.deallocate() }
+		guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return 0 }
+		return Int(raw.assumingMemoryBound(to: AudioBufferList.self).pointee.mNumberBuffers)
+	}
+
 	/// Creates the aggregate on the current default output with the tap in it, adds the IOProc and starts it.
 	private func buildAggregate(tapUID: String) -> Bool {
 		var formatAddress = CoreAudioProps.address(kAudioTapPropertyFormat)
@@ -298,8 +309,13 @@ final class MacAudioTap: @unchecked Sendable {
 		aggregateID = aggregate
 		outputDevice = output
 		logger.notice("Mac audio aggregate \(aggregate) created at \(format.mSampleRate, format: .fixed(precision: 0)) Hz × \(format.mChannelsPerFrame)")
+		// The output subdevice may also have inputs (a USB headset's microphone); their buffers come before the
+		// tap's in the aggregate's input list. Everything before the tap's own buffers is skipped.
+		let tapBuffers = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0 ? max(1, Int(format.mChannelsPerFrame)) : 1
+		let inputBufferSkip = max(0, Self.inputBufferCount(aggregate) - tapBuffers)
+		if inputBufferSkip > 0 { logger.notice("Mac audio skips \(inputBufferSkip) output-device input buffers") }
 
-		let state = IOState(format: format, onSamples: onSamples, onLevel: onLevel) { [weak self] seconds in self?.zerosOnly(seconds: seconds) }
+		let state = IOState(format: format, inputBufferSkip: inputBufferSkip, onSamples: onSamples, onLevel: onLevel) { [weak self] seconds in self?.zerosOnly(seconds: seconds) }
 		var proc: AudioDeviceIOProcID?
 		status = AudioDeviceCreateIOProcIDWithBlock(&proc, aggregate, ioQueue) { _, input, inputTime, _, _ in
 			state.process(input, host: inputTime.pointee.mHostTime)
@@ -387,6 +403,7 @@ final class MacAudioTap: @unchecked Sendable {
 	/// Everything the IOProc touches, kept off the tap object so a rebuild gets fresh state (the sample rate
 	/// may differ on the new output).
 	private final class IOState: @unchecked Sendable {
+		private let inputBufferSkip: Int
 		private let channels: Int
 		private let nonInterleaved: Bool
 		private let rate: Double
@@ -403,7 +420,8 @@ final class MacAudioTap: @unchecked Sendable {
 		private var zeroFrames = 0
 		private var firstDelivered = false
 
-		init(format: AudioStreamBasicDescription, onSamples: @escaping SamplesHandler, onLevel: @escaping @Sendable (Float) -> Void, onZeros: @escaping @Sendable (Double) -> Void) {
+		init(format: AudioStreamBasicDescription, inputBufferSkip: Int, onSamples: @escaping SamplesHandler, onLevel: @escaping @Sendable (Float) -> Void, onZeros: @escaping @Sendable (Double) -> Void) {
+			self.inputBufferSkip = inputBufferSkip
 			channels = max(1, Int(format.mChannelsPerFrame))
 			nonInterleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
 			rate = format.mSampleRate
@@ -446,14 +464,17 @@ final class MacAudioTap: @unchecked Sendable {
 		}
 
 		private func mix(_ list: UnsafeMutableAudioBufferListPointer) -> [Float]? {
-			if nonInterleaved, list.count >= 2 {
-				guard let first = list[0].mData, let second = list[1].mData else { return nil }
-				let count = Int(min(list[0].mDataByteSize, list[1].mDataByteSize)) / 4
+			let skip = inputBufferSkip
+			guard list.count > skip else { return nil }
+			if nonInterleaved, list.count - skip >= 2 {
+				guard let first = list[skip].mData, let second = list[skip + 1].mData else { return nil }
+				let count = Int(min(list[skip].mDataByteSize, list[skip + 1].mDataByteSize)) / 4
 				let left = first.assumingMemoryBound(to: Float.self)
 				let right = second.assumingMemoryBound(to: Float.self)
 				return (0 ..< count).map { 0.5 * (left[$0] + right[$0]) }
 			}
-			guard let buffer = list.first, let raw = buffer.mData else { return nil }
+			let buffer = list[skip]
+			guard let raw = buffer.mData else { return nil }
 			let pointer = raw.assumingMemoryBound(to: Float.self)
 			let frames = Int(buffer.mDataByteSize) / 4 / channels
 			if channels == 1 { return Array(UnsafeBufferPointer(start: pointer, count: frames)) }
@@ -519,7 +540,7 @@ final class MacAudioTap: @unchecked Sendable {
 			)
 			state.tap = tap
 			tap.start()
-			DispatchQueue.global().asyncAfter(deadline: .now() + 15) { state.finish(state.heard) }
+			DispatchQueue.global().asyncAfter(deadline: .now() + 15) { state.finishHeard() }
 		}
 	}
 
@@ -527,7 +548,7 @@ final class MacAudioTap: @unchecked Sendable {
 		private let lock = NSLock()
 		private var continuation: CheckedContinuation<Bool, Never>?
 		private var windows: Int
-		private(set) var heard = false
+		private var heard = false
 		var tap: MacAudioTap?
 
 		init(continuation: CheckedContinuation<Bool, Never>, windows: Int) {
@@ -541,7 +562,11 @@ final class MacAudioTap: @unchecked Sendable {
 				windows -= 1
 				return heard || windows <= 0
 			}
-			if done { finish(heard) }
+			if done { finishHeard() }
+		}
+
+		func finishHeard() {
+			finish(lock.withLock { heard })
 		}
 
 		func finish(_ result: Bool) {

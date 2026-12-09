@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreAudio
 import Foundation
@@ -10,6 +11,8 @@ enum MacAudioState: Equatable, Sendable {
 	case off
 	/// The tap runs but delivers only zeros while another app plays: the permission is probably missing.
 	case blocked
+	/// The tap could not start or be rebuilt; it is no longer capturing audio.
+	case failed(String)
 	/// A minute of only zeros while another app plays, on a Mac whose tap has delivered sound before: the
 	/// permission may have been revoked, or a call is just quiet. Said, but the track keeps running.
 	case silent
@@ -39,6 +42,8 @@ final class NotesCaptureController: @unchecked Sendable {
 
 	/// Everything below is touched only on `queue`.
 	private let queue = DispatchQueue(label: "com.genovamongalo.LegacyScribe.NotesCapture")
+	private let queueKey = DispatchSpecificKey<Void>()
+	private var terminateObserver: NSObjectProtocol?
 	private var engine: AVAudioEngine?
 	private var converter: AVAudioConverter?
 	private var observer: NSObjectProtocol?
@@ -87,12 +92,21 @@ final class NotesCaptureController: @unchecked Sendable {
 			twoTrack = NotesTwoTrackChunker(primary: source.hasMic ? .mic : .mac)
 			sessionHost = mach_absolute_time()
 		}
+		queue.setSpecific(key: queueKey, value: ())
 	}
 
 	/// `microphone: false` (the Debug harness feeds the mic) arms no engine.
 	func start(microphone: Bool = true) throws {
 		try queue.sync {
+			guard !stopped else { return }
 			if microphone, source.hasMic { try armEngine(reason: "start") }
+			if terminateObserver == nil {
+				terminateObserver = NotificationCenter.default.addObserver(
+					forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+				) { [weak self] _ in
+					self?.stop()
+				}
+			}
 			if source.hasMac, useMacTap { startTap() }
 		}
 	}
@@ -132,24 +146,32 @@ final class NotesCaptureController: @unchecked Sendable {
 	/// Returns the number of chunks written in total.
 	@discardableResult
 	func stop() -> Int {
-		queue.sync {
-			stopped = true
-			detachEngine()
-			tap?.stop()
-			tap = nil
-			if twoTrack != nil {
-				if let tail = twoTrack?.finish() { emitPair(tail) }
-			} else if let tail = chunker.finish() {
-				emit(tail)
-			}
-			flushUnwritten()
-			let unsaved = unwritten.count + unwrittenPairs.count
-			if unsaved > 0 {
-				logger.error("Notes capture stopped with \(unsaved) chunks unwritten")
-				onFailure("\(unsaved) audio chunks could not be saved")
-			}
-			return nextIndex
+		if DispatchQueue.getSpecific(key: queueKey) != nil { return stopLocked() }
+		return queue.sync { stopLocked() }
+	}
+
+	private func stopLocked() -> Int {
+		guard !stopped else { return nextIndex }
+		if let terminateObserver {
+			NotificationCenter.default.removeObserver(terminateObserver)
+			self.terminateObserver = nil
 		}
+		stopped = true
+		detachEngine()
+		tap?.stop()
+		tap = nil
+		if twoTrack != nil {
+			if let tail = twoTrack?.finish() { emitPair(tail) }
+		} else if let tail = chunker.finish() {
+			emit(tail)
+		}
+		flushUnwritten()
+		let unsaved = unwritten.count + unwrittenPairs.count
+		if unsaved > 0 {
+			logger.error("Notes capture stopped with \(unsaved) chunks unwritten")
+			onFailure("\(unsaved) audio chunks could not be saved")
+		}
+		return nextIndex
 	}
 
 	// MARK: - Engine
@@ -322,8 +344,13 @@ final class NotesCaptureController: @unchecked Sendable {
 				queue.async {
 					guard !self.stopped else { return }
 					self.logger.error("Mac audio unavailable: \(message, privacy: .public)")
-					self.onMacState(.blocked)
-					if !self.source.hasMic { self.onFailure("Mac audio couldn't start: \(message)") }
+					if self.source.hasMic {
+						// The mic keeps recording; the dead tap goes so Mac audio can be added again.
+						self.tap?.stop()
+						self.tap = nil
+						self.source = .microphone
+					}
+					self.onMacState(.failed("Mac audio couldn't start: \(message)"))
 				}
 			}
 		)
@@ -339,8 +366,14 @@ final class NotesCaptureController: @unchecked Sendable {
 		onMeter(Self.meter(samples))
 		guard source.hasMic else { return }
 		var position = micPosition
-		if micNeedsSync, let host {
-			position = max(position, hostPosition(host))
+		if let host {
+			let hostSamplePosition = hostPosition(host)
+			if hostSamplePosition > position + 16_000 {
+				logger.notice("Notes mic capture gap: \(hostSamplePosition - position) samples")
+				position = hostSamplePosition
+			} else if micNeedsSync {
+				position = max(position, hostSamplePosition)
+			}
 		}
 		micNeedsSync = false
 		micPosition = position + samples.count
@@ -353,8 +386,14 @@ final class NotesCaptureController: @unchecked Sendable {
 		guard !stopped, twoTrack != nil else { return }
 		if !source.hasMic { onMeter(Self.meter(samples)) }
 		var position = macPosition
-		if first, let host {
-			position = max(position, hostPosition(host))
+		if let host {
+			let hostSamplePosition = hostPosition(host)
+			if hostSamplePosition > position + 16_000 {
+				logger.notice("Notes Mac capture gap: \(hostSamplePosition - position) samples")
+				position = hostSamplePosition
+			} else if first {
+				position = max(position, hostSamplePosition)
+			}
 		}
 		macPosition = position + samples.count
 		for pair in twoTrack?.append(.mac, samples, position: position) ?? [] {
