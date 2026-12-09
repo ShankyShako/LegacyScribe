@@ -802,9 +802,9 @@ private extension TranscriptionFeature {
   func handleMacAudio(_ state: inout State, _ event: MacAudioEvent) -> Effect<Action> {
     guard let session = state.notesRecording else { return .none }
     switch event {
-    case .suggested:
+    case let .suggested(reason):
       guard !session.source.hasMac, !session.suggestionsDismissed else { return .none }
-      state.showNotice(.macAudioSuggested)
+      state.showNotice(.macAudioSuggested(reason))
       return .none
     case let .state(macState):
       switch macState {

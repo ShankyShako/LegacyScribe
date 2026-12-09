@@ -168,6 +168,39 @@ struct MacAudioTests {
 	}
 
 	@Test
+	func aCallOnHeadphonesIsOfferedOnceWhileTheUserTalks() {
+		var watch = MacAudioSuggestionWatch()
+		// Speakers or an unknown output: the mic hears the far side, so no call suggestion.
+		let r1 = watch.recordCall(output: .speakers, othersRecording: true, othersPlaying: true)
+		#expect(!r1)
+		let r2 = watch.recordCall(output: .unknown, othersRecording: true, othersPlaying: true)
+		#expect(!r2)
+		// Headphones, but only music (nobody records) or only a recorder (nothing plays).
+		let r3 = watch.recordCall(output: .headphones, othersRecording: false, othersPlaying: true)
+		#expect(!r3)
+		let r4 = watch.recordCall(output: .headphones, othersRecording: true, othersPlaying: false)
+		#expect(!r4)
+		// The user is talking: the quiet-mic rule stays silent, the call rule fires once.
+		let r5 = watch.record(seconds: 25, speech: true)
+		#expect(!r5)
+		#expect(watch.wantsCallCheck(output: .headphones))
+		let r6 = watch.recordCall(output: .headphones, othersRecording: true, othersPlaying: true)
+		#expect(r6)
+		#expect(!watch.wantsCallCheck(output: .headphones))
+		let r7 = watch.recordCall(output: .headphones, othersRecording: true, othersPlaying: true)
+		#expect(!r7)
+	}
+
+	@Test
+	func dismissingEndsTheCallSuggestionToo() {
+		var watch = MacAudioSuggestionWatch()
+		watch.dismiss()
+		#expect(!watch.wantsCallCheck(output: .headphones))
+		let r8 = watch.recordCall(output: .headphones, othersRecording: true, othersPlaying: true)
+		#expect(!r8)
+	}
+
+	@Test
 	func zerosAreReportedSoonerBeforeAnySoundWasHeard() {
 		#expect(!MacAudioZeros.shouldReport(zeroSeconds: 9, everDeliveredSound: false))
 		#expect(MacAudioZeros.shouldReport(zeroSeconds: 10, everDeliveredSound: false))

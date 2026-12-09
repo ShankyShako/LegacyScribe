@@ -22,7 +22,7 @@ final class NotesMacAudioTests: XCTestCase {
 
     // A suggestion that was already on its way is dropped.
     let lateStore = makeStore(source: .microphone, calls: calls, dismissed: true)
-    await lateStore.send(.macAudio(.suggested))
+    await lateStore.send(.macAudio(.suggested(.callOnHeadphones)))
     XCTAssertNil(lateStore.state.notice)
   }
 
@@ -51,8 +51,8 @@ final class NotesMacAudioTests: XCTestCase {
     let calls = LockIsolated<[Bool]>([])
     let store = makeStore(source: .microphone, calls: calls)
 
-    await store.send(.macAudio(.suggested))
-    XCTAssertEqual(store.state.notice?.notice, .macAudioSuggested)
+    await store.send(.macAudio(.suggested(.quietMic)))
+    XCTAssertEqual(store.state.notice?.notice, .macAudioSuggested(.quietMic))
     // The pill's button sends the same action as ⌃⌥A.
     await store.send(.notesToggleMacAudio)
     XCTAssertEqual(store.state.notice?.notice, .macAudioStarting)
@@ -129,7 +129,8 @@ final class NotesMacAudioTests: XCTestCase {
   func testBlockedGlyphAndSuggestionDetail() {
     XCTAssertTrue(DictationNotice.notesRecording(since: .now, macAudio: true, macBlocked: true).macAudioBlocked)
     XCTAssertFalse(DictationNotice.notesRecording(since: .now, macAudio: true).macAudioBlocked)
-    XCTAssertEqual(DictationNotice.macAudioSuggested.detail, "Records every app on this Mac")
+    XCTAssertEqual(DictationNotice.macAudioSuggested(.quietMic).detail, "Records every app on this Mac")
+    XCTAssertEqual(DictationNotice.macAudioSuggested(.callOnHeadphones).detail, "Records every app on this Mac")
   }
 
   /// The tap died in a mic + Mac session: the mic keeps recording and Mac audio can be added again.
@@ -171,9 +172,13 @@ final class NotesMacAudioTests: XCTestCase {
   }
 
   func testNoticeStrings() {
-    XCTAssertEqual(DictationNotice.macAudioSuggested.title, "Nothing on the mic")
-    XCTAssertEqual(DictationNotice.macAudioSuggested.holdDuration, .seconds(8))
-    XCTAssertTrue(DictationNotice.macAudioSuggested.hasButton)
+    XCTAssertEqual(DictationNotice.macAudioSuggested(.quietMic).title, "Nothing on the mic")
+    XCTAssertEqual(DictationNotice.macAudioSuggested(.quietMic).holdDuration, .seconds(8))
+    XCTAssertTrue(DictationNotice.macAudioSuggested(.quietMic).hasButton)
+    XCTAssertEqual(DictationNotice.macAudioSuggested(.callOnHeadphones).title, "Your mic can't hear the call")
+    XCTAssertEqual(DictationNotice.macAudioSuggested(.callOnHeadphones).systemImage, "headphones")
+    XCTAssertEqual(DictationNotice.macAudioSuggested(.callOnHeadphones).holdDuration, .seconds(8))
+    XCTAssertTrue(DictationNotice.macAudioSuggested(.callOnHeadphones).hasButton)
     XCTAssertEqual(DictationNotice.macAudioStarting.title, "Adding Mac audio…")
     XCTAssertNil(DictationNotice.macAudioStarting.holdDuration)
     XCTAssertEqual(DictationNotice.macAudioOn.title, "Recording Mac audio too")

@@ -16,7 +16,8 @@ final class NotesMacAudioSnapshotTests: XCTestCase {
     let backdrop = Color(red: 0.62, green: 0.68, blue: 0.78)
     let view = VStack(spacing: 14) {
       DictationNoticeView(notice: .notesRecording(since: .now.addingTimeInterval(-134), macAudio: false))
-      DictationNoticeView(notice: .macAudioSuggested, onAddMacAudio: {})
+      DictationNoticeView(notice: .macAudioSuggested(.quietMic), onAddMacAudio: {})
+      DictationNoticeView(notice: .macAudioSuggested(.callOnHeadphones), onAddMacAudio: {})
       DictationNoticeView(notice: .macAudioStarting)
       DictationNoticeView(notice: .macAudioOn)
       DictationNoticeView(notice: .macAudioOff)
@@ -27,7 +28,7 @@ final class NotesMacAudioSnapshotTests: XCTestCase {
     .padding(24)
     .frame(width: 760)
     .background(backdrop)
-    try render(view, width: 760, height: 380, name: "pills", dark: true)
+    try render(view, width: 760, height: 420, name: "pills", dark: true)
   }
 
   func testSettingsRowRenders() throws {

@@ -15,8 +15,9 @@ enum DictationNotice: Equatable {
   case recordingPrivate(RewriteMode)
   /// A notes session is recording; the pill counts up from its start. `macAudio`: the Mac's audio is recorded too.
   case notesRecording(since: Date, macAudio: Bool, macBlocked: Bool = false)
-  /// The mic heard nothing while the Mac plays: one button adds the Mac's audio (⌃⌥A does the same).
-  case macAudioSuggested
+  /// The mic heard nothing while the Mac plays, or a call is on headphones: one button adds the Mac's audio
+  /// (⌃⌥A does the same).
+  case macAudioSuggested(MacAudioSuggestion)
   /// The Mac track is being added (the first Mac samples can be a few seconds late).
   case macAudioStarting
   /// The Mac track is on.
@@ -52,6 +53,7 @@ enum DictationNotice: Equatable {
     case let .modeChanged(mode), let .recordingIn(mode): mode.systemImage
     case .recordingPrivate: "lock.fill"
     case .notesRecording: RewriteMode.notes.systemImage
+    case .macAudioSuggested(.callOnHeadphones): "headphones"
     case .macAudioSuggested, .macAudioStarting, .macAudioOn, .macAudioOff: "speaker.wave.2.fill"
     case .notesEnding: "clock"
     case .notesSaved: "checkmark.circle.fill"
@@ -74,7 +76,9 @@ enum DictationNotice: Equatable {
     case .rewriteFellBack: "Rewrite failed: pasted as recognized"
     case .dictationKept: "Transcription failed: kept in History"
     case .notesRecording: "Notes"
-    case .macAudioSuggested: "Nothing on the mic"
+    case .macAudioSuggested(.quietMic): "Nothing on the mic"
+    // Mock-up A, 2026-12-09: says what is lost; the headphones glyph says why.
+    case .macAudioSuggested(.callOnHeadphones): "Your mic can't hear the call"
     case .macAudioStarting: "Adding Mac audio…"
     case .macAudioOn: "Recording Mac audio too"
     case .macAudioOff: "Mac audio off"
@@ -102,7 +106,11 @@ enum DictationNotice: Equatable {
   }
 
   /// The notices that carry a button: the window must take clicks over them.
-  var hasButton: Bool { self == .cancelled || self == .macAudioSuggested }
+  var hasButton: Bool { self == .cancelled || isMacAudioSuggestion }
+
+  var isMacAudioSuggestion: Bool {
+    if case .macAudioSuggested = self { true } else { false }
+  }
 
   /// A notes session whose Mac audio is recorded: the pill carries a speaker glyph.
   var recordsMacAudio: Bool {
@@ -155,7 +163,7 @@ struct DictationNoticeView: View {
       Image(systemName: notice.systemImage)
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(notice.tint)
-      if notice == .macAudioSuggested, let detail = notice.detail {
+      if notice.isMacAudioSuggestion, let detail = notice.detail {
         // Two lines: the title, then what the button would record.
         VStack(alignment: .leading, spacing: 1) {
           Text(notice.title)
@@ -201,7 +209,7 @@ struct DictationNoticeView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Undo: bring back the cancelled dictation")
       }
-      if notice == .macAudioSuggested, let onAddMacAudio {
+      if notice.isMacAudioSuggestion, let onAddMacAudio {
         Button(action: onAddMacAudio) {
           HStack(spacing: 6) {
             Text("Add Mac audio")
@@ -244,7 +252,8 @@ struct DictationNoticeView: View {
     DictationNoticeView(notice: .recordingIn(.raw))
     DictationNoticeView(notice: .rewriteFellBack)
     DictationNoticeView(notice: .notesRecording(since: .now.addingTimeInterval(-754), macAudio: false))
-    DictationNoticeView(notice: .macAudioSuggested, onAddMacAudio: {})
+    DictationNoticeView(notice: .macAudioSuggested(.quietMic), onAddMacAudio: {})
+    DictationNoticeView(notice: .macAudioSuggested(.callOnHeadphones), onAddMacAudio: {})
     DictationNoticeView(notice: .macAudioOn)
     DictationNoticeView(notice: .notesProblem("Notes needs Cohere Transcribe: download it in Settings > Models"))
   }

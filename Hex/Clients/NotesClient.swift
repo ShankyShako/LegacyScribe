@@ -105,8 +105,9 @@ enum NotesEvent: Equatable, Sendable {
 
 /// Mac-audio news for the pill, on its own stream so `NotesEvent` and its consumers stay as they were.
 enum MacAudioEvent: Equatable, Sendable {
-	/// A mic-only session heard nothing on the mic while the Mac plays: offer to add the Mac's audio.
-	case suggested
+	/// A mic-only session should add the Mac's audio: the mic is quiet while the Mac plays, or a call is on
+	/// headphones.
+	case suggested(MacAudioSuggestion)
 	case state(MacAudioState)
 }
 
@@ -508,19 +509,29 @@ actor NotesEngine {
 		if kind == .headphones { suggestion.outputBecameHeadphones() }
 	}
 
-	/// After each chunk of a mic-only session: a quiet mic while the Mac plays → `.suggested`. Only
-	/// running-output processes decide it: a mic-only session never starts a tap (the usage string promises
-	/// the Mac's audio is recorded only when the user adds it). If the Mac isn't playing the watch is re-armed,
-	/// so the next quiet chunk checks again.
+	/// After each chunk of a mic-only session: a quiet mic while the Mac plays, or (on headphones) another
+	/// app recording the mic while one plays → `.suggested`. Only the processes' running flags decide it: a
+	/// mic-only session never starts a tap (the usage string promises the Mac's audio is recorded only when
+	/// the user adds it). If the Mac isn't playing the quiet watch is re-armed, so the next quiet chunk checks
+	/// again.
 	private func considerSuggestion(_ id: String, seconds: Double, spoke: Bool) {
 		guard id == capturingID, let capture, capture.currentSource == .microphone else { return }
-		guard suggestion.record(seconds: seconds, speech: spoke) else { return }
-		let playing = !MacAudioTap.otherProcessesRunningOutput().isEmpty
-		logger.notice("Notes session \(id, privacy: .public): quiet mic, Mac playing = \(playing)")
-		if playing {
-			macEvents.yield(.suggested)
-		} else {
+		if suggestion.record(seconds: seconds, speech: spoke) {
+			let playing = !MacAudioTap.otherProcessesRunningOutput().isEmpty
+			logger.notice("Notes session \(id, privacy: .public): quiet mic, Mac playing = \(playing)")
+			if playing {
+				macEvents.yield(.suggested(.quietMic))
+				return
+			}
 			suggestion.macWasNotPlaying()
+		}
+		// On headphones the user talks through a call, so the mic is never quiet: look for the call itself.
+		guard suggestion.wantsCallCheck(output: output) else { return }
+		let recording = MacAudioTap.otherProcessesRunningInput()
+		let playing = MacAudioTap.otherProcessesRunningOutput()
+		if suggestion.recordCall(output: output, othersRecording: !recording.isEmpty, othersPlaying: !playing.isEmpty) {
+			logger.notice("Notes session \(id, privacy: .public): call on headphones (input: \(recording, privacy: .public), output: \(playing, privacy: .public))")
+			macEvents.yield(.suggested(.callOnHeadphones))
 		}
 	}
 

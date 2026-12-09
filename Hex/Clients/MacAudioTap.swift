@@ -535,6 +535,16 @@ final class MacAudioTap: @unchecked Sendable {
 	/// Bundle IDs (or pids) of the other processes that have audio output running. Zoom holds the output open
 	/// while silent, so this is only a prefilter: tap level is the real test (`probe`).
 	static func otherProcessesRunningOutput() -> [String] {
+		otherProcesses(running: kAudioProcessPropertyIsRunningOutput)
+	}
+
+	/// Bundle IDs (or pids) of the other processes recording audio input: on headphones, with one playing,
+	/// most likely a call (`MacAudioSuggestion.callOnHeadphones`).
+	static func otherProcessesRunningInput() -> [String] {
+		otherProcesses(running: kAudioProcessPropertyIsRunningInput)
+	}
+
+	private static func otherProcesses(running property: AudioObjectPropertySelector) -> [String] {
 		var address = CoreAudioProps.address(kAudioHardwarePropertyProcessObjectList)
 		var size = UInt32(0)
 		let system = AudioObjectID(kAudioObjectSystemObject)
@@ -543,7 +553,7 @@ final class MacAudioTap: @unchecked Sendable {
 		guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &objects) == noErr else { return [] }
 		let own = UInt32(getpid())
 		return objects.compactMap { object in
-			guard (CoreAudioProps.uint32(object, kAudioProcessPropertyIsRunningOutput) ?? 0) != 0 else { return nil }
+			guard (CoreAudioProps.uint32(object, property) ?? 0) != 0 else { return nil }
 			let pid = CoreAudioProps.uint32(object, kAudioProcessPropertyPID) ?? 0
 			guard pid != own else { return nil }
 			return CoreAudioProps.string(object, kAudioProcessPropertyBundleID) ?? "pid \(pid)"
