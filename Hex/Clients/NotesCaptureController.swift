@@ -31,7 +31,6 @@ enum MacAudioState: Equatable, Sendable {
 final class NotesCaptureController: @unchecked Sendable {
 	private let folder: NotesSessionFolder
 	private let deviceUID: String?
-	private let voiceIsolation: Bool
 	private let onChunk: @Sendable (Int) -> Void
 	private let onMeter: @Sendable (Meter) -> Void
 	private let onFailure: @Sendable (String) -> Void
@@ -70,7 +69,6 @@ final class NotesCaptureController: @unchecked Sendable {
 		folder: NotesSessionFolder,
 		firstIndex: Int = 0,
 		deviceUID: String?,
-		voiceIsolation: Bool = false,
 		onChunk: @escaping @Sendable (Int) -> Void,
 		onMeter: @escaping @Sendable (Meter) -> Void,
 		onFailure: @escaping @Sendable (String) -> Void,
@@ -81,7 +79,6 @@ final class NotesCaptureController: @unchecked Sendable {
 		self.folder = folder
 		self.nextIndex = firstIndex
 		self.deviceUID = deviceUID
-		self.voiceIsolation = voiceIsolation
 		self.onChunk = onChunk
 		self.onMeter = onMeter
 		self.onFailure = onFailure
@@ -179,10 +176,8 @@ final class NotesCaptureController: @unchecked Sendable {
 	private func armEngine(reason: String) throws {
 		let engine = AVAudioEngine()
 		let inputNode = engine.inputNode
-		// Before choosing the device: turning voice processing on swaps the input unit.
-		if voiceIsolation {
-			VoiceIsolation.enable(on: engine)
-		}
+		// Never Apple's voice processing (`VoiceIsolation`) here: while it runs, the microphone drops by
+		// ~50 dB for every other app, so a call during the session goes quiet.
 		if let deviceID = Self.deviceID(uid: deviceUID), let unit = inputNode.audioUnit {
 			var device = deviceID
 			let status = AudioUnitSetProperty(

@@ -203,7 +203,6 @@ struct SettingsFeature {
 
     // Voice isolation
     case setVoiceIsolationEnabled(Bool)
-    case setVoiceIsolationInNotes(Bool)
     case showMicrophoneModes
   }
 
@@ -834,10 +833,6 @@ struct SettingsFeature {
       case let .setVoiceIsolationEnabled(enabled):
         state.$hexSettings.withLock { $0.voiceIsolationEnabled = enabled }
         return .run { _ in await recording.warmUpRecorder() }
-
-      case let .setVoiceIsolationInNotes(enabled):
-        state.$hexSettings.withLock { $0.voiceIsolationInNotes = enabled }
-        return .none
 
       case .showMicrophoneModes:
         AVCaptureDevice.showSystemUserInterface(.microphoneModes)

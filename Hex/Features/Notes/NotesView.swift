@@ -510,16 +510,6 @@ private struct NotesIntroView: View {
 					}
 				}
 				Label {
-					Toggle("Voice isolation", isOn: Binding(
-						get: { store.hexSettings.voiceIsolationInNotes },
-						set: { store.send(.setVoiceIsolation($0)) }
-					))
-					Text("Keeps only the voice nearest the microphone. Leave it off to capture everyone in a meeting.")
-						.settingsCaption()
-				} icon: {
-					Image(systemName: "person.wave.2")
-				}
-				Label {
 					HStack {
 						Text(store.hexSettings.notesExportFolder.map { URL(filePath: $0).lastPathComponent } ?? "In the app only")
 							.foregroundStyle(store.hexSettings.notesExportFolder == nil ? .secondary : .primary)

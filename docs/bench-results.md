@@ -1036,3 +1036,27 @@ These grouping settings were picked on the same 12 meetings. Rejected: `offline3
 Identity (held out by series, today vs windows + cluster-level identification at cutoff 0.45, margin 0.08): false "You" 7.2% → 4.4%, missed "You" 21.0% → 15.3%, speech labelled as the wrong remembered person 11.8% → 8.2%.
 
 Open: on the one real recording (`hackaroo-qa.m4a`), seconds labelled "You" inside / outside the user's noted windows were 62 / 0 today and 107 / 49 with the new method. The user's cluster scores 0.51 and probably mixes the user with an organizer they talked over, and the windows contain organizer speech too, so neither number is clean. A per-turn veto lost 1.13-1.22 s of real "You" per false second removed on AMI and was not adopted. `SpeakerGrouping` (HexCore) matches the Python on all 12 meetings and is not wired into Notes until recordings from "Keep the next session's audio" settle this (`lsbench speaker-grouping`).
+
+## Voice isolation: side effect and the in-app filter (2026-12-15)
+
+Why: the user's Notes sessions lowered the microphone and speakers in every app. Notes had Apple's voice processing on (`setVoiceProcessingEnabled`).
+
+Side effect, built-in mic and speakers, a 1 kHz tone playing, level heard by a raw HAL recorder in another process:
+
+| Voice processing in our process | Other process hears |
+|---|---|
+| Off | about -36 dB |
+| On, minimum ducking (what the app used) | about -84 dB |
+| On, default ducking | about -104 dB |
+
+The mic goes from 1 to 3 raw channels for every app while it runs, and an `AVAudioEngine` recorder in another process stopped getting audio. `isVoiceProcessingBypassed` doesn't prevent it. The volume sliders don't move and levels recover when it stops. How much of the drop is the speakers being ducked was not separated from the mic's own drop.
+
+Alternative: `AUSoundIsolation` run on our own 16 kHz copy, which leaves other apps alone. Cohere 4-bit, WER on the voice fixtures:
+
+| Clips | Plain | Voice type | High-quality voice type |
+|---|---|---|---|
+| Clean | 5.28% | 5.28% | 4.93% |
+| Pink noise, 5 dB | 14.08% | 17.61% | 19.01% |
+| People talking, 5 dB | 22.18% | 46.48% | 107.75% |
+
+**Verdict.** Voice isolation is removed from Notes, which always records the plain microphone; the filter was not adopted. WER through voice processing itself was not measured. Dictation's toggle has the same side effect while its microphone is open.

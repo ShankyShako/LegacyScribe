@@ -118,8 +118,6 @@ public struct HexSettings: Codable, Equatable, Sendable {
 	/// Dictation records through Apple's voice processing, which keeps the voice nearest the microphone and
 	/// lowers other voices and noise; the system's Voice Isolation mic mode applies on top.
 	public var voiceIsolationEnabled: Bool
-	/// The same for notes sessions (off by default: a meeting may need every voice in the room).
-	public var voiceIsolationInNotes: Bool
 	/// Notes sessions split each chunk by speaker and label the transcript when more than one voice was heard
 	/// (`SpeakerRegistry`). Without the diarizer model the transcript is unlabelled, as before.
 	public var notesSpeakerLabels: Bool
@@ -209,7 +207,6 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		notesModel: String = "qwen3:8b",
 		notesExportFolder: String? = nil,
 		voiceIsolationEnabled: Bool = false,
-		voiceIsolationInNotes: Bool = false,
 		notesSpeakerLabels: Bool = true,
 		notesRecordSource: NotesRecordSource = .microphone,
 		notesKeepNextSessionAudio: Bool = false,
@@ -273,7 +270,6 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		self.notesModel = notesModel
 		self.notesExportFolder = notesExportFolder
 		self.voiceIsolationEnabled = voiceIsolationEnabled
-		self.voiceIsolationInNotes = voiceIsolationInNotes
 		self.notesSpeakerLabels = notesSpeakerLabels
 		self.notesRecordSource = notesRecordSource
 		self.notesKeepNextSessionAudio = notesKeepNextSessionAudio
@@ -362,7 +358,6 @@ private enum HexSettingKey: String, CodingKey, CaseIterable {
 	case notesModel
 	case notesExportFolder
 	case voiceIsolationEnabled
-	case voiceIsolationInNotes
 	case notesSpeakerLabels
 	case notesRecordSource
 	case notesKeepNextSessionAudio
@@ -550,7 +545,6 @@ private enum HexSettingsSchema {
 			}
 		).eraseToAny(),
 		SettingsField(.voiceIsolationEnabled, keyPath: \.voiceIsolationEnabled, default: defaults.voiceIsolationEnabled).eraseToAny(),
-		SettingsField(.voiceIsolationInNotes, keyPath: \.voiceIsolationInNotes, default: defaults.voiceIsolationInNotes).eraseToAny(),
 		SettingsField(.notesSpeakerLabels, keyPath: \.notesSpeakerLabels, default: defaults.notesSpeakerLabels).eraseToAny(),
 		SettingsField(.notesRecordSource, keyPath: \.notesRecordSource, default: defaults.notesRecordSource).eraseToAny(),
 		SettingsField(.notesKeepNextSessionAudio, keyPath: \.notesKeepNextSessionAudio, default: defaults.notesKeepNextSessionAudio).eraseToAny(),

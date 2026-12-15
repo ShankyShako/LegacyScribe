@@ -57,7 +57,7 @@ Notes show who said what: your own voice is "You" once the app has learned it fr
 
 **History.** Every dictation is kept: the text forever, the audio for 30 days by default (Settings → History → Keep Recordings), except recordings you corrected before sending, which are kept as training data. Play an entry and its words light up as they're spoken. If speech-to-text fails, the recording is kept and History has a Retry button. Any entry can be redone as Clean or Prompt, or transcribed again with another downloaded engine to compare.
 
-**Voice isolation.** For noisy places, Settings → Microphone → Voice isolation records dictation through Apple's voice processing, which keeps the voice nearest the microphone and turns down people talking around you. Set Mic Mode to Voice Isolation (the button opens it) for the strongest effect. Notes has its own switch, off by default so a meeting keeps every voice.
+**Voice isolation.** For noisy places, Settings → Microphone → Voice isolation records dictation through Apple's voice processing, which keeps the voice nearest the microphone and turns down people talking around you. Set Mic Mode to Voice Isolation (the button opens it) for the strongest effect. It applies to dictation only; Notes always records the plain microphone.
 
 The indicator turns blue while transcribing and purple while rewriting, and a small label shows mode changes and fallbacks.
 

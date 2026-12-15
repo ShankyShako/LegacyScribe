@@ -383,7 +383,6 @@ actor NotesEngine {
 		let capture = NotesCaptureController(
 			folder: folder,
 			deviceUID: hexSettings.selectedMicrophoneID,
-			voiceIsolation: hexSettings.voiceIsolationInNotes,
 			onChunk: { [weak self, published] index in
 				published.insert(index)
 				self?.wake()

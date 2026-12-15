@@ -90,7 +90,6 @@ struct NotesFeature {
 		case reveal(String)
 		case setWriter(NotesWriter)
 		case setLocalModel(String)
-		case setVoiceIsolation(Bool)
 		case setOllamaURL(String)
 		case setModel(String)
 		case setExportFolder(URL?)
@@ -256,10 +255,6 @@ struct NotesFeature {
 
 			case let .setLocalModel(repository):
 				state.$hexSettings.withLock { $0.notesLocalModel = repository }
-				return .none
-
-			case let .setVoiceIsolation(enabled):
-				state.$hexSettings.withLock { $0.voiceIsolationInNotes = enabled }
 				return .none
 
 			case let .setOllamaURL(url):

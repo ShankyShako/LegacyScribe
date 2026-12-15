@@ -82,7 +82,7 @@ struct MicrophoneSelectionSectionView: View {
 					get: { store.hexSettings.voiceIsolationEnabled },
 					set: { store.send(.setVoiceIsolationEnabled($0)) }
 				))
-				Text("Keeps your voice and turns down people and noise around you. Dictation only; Notes has its own switch.")
+				Text("Keeps your voice and turns down people and noise around you. Dictation only.")
 					.settingsCaption()
 				if store.hexSettings.voiceIsolationEnabled {
 					HStack {

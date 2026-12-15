@@ -45,7 +45,9 @@ struct RewriteProviderTests {
 
 	@Test
 	func notesWriterDefaultsToOllamaForExistingSettings() throws {
-		let old = try JSONDecoder().decode(HexSettings.self, from: Data(#"{"notesModel":"qwen3:8b"}"#.utf8))
+		// `voiceIsolationInNotes` was removed in 1.1.0; settings that still carry it must load.
+		let old = try JSONDecoder().decode(HexSettings.self, from: Data(#"{"notesModel":"qwen3:8b","voiceIsolationInNotes":true}"#.utf8))
+		#expect(old.notesModel == "qwen3:8b")
 		#expect(old.notesWriter == .ollama)
 		let fresh = try JSONDecoder().decode(HexSettings.self, from: Data("{}".utf8))
 		#expect(fresh.notesWriter == .onDevice)
