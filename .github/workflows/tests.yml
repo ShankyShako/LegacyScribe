@@ -1,0 +1,74 @@
+name: Tests
+
+# HexCore unit tests and the app's TCA tests on every push and pull request.
+# Tests that need a downloaded model or a local fixture skip themselves (XCTSkip).
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Same Xcode as the release machine (CLAUDE.md: swift-dependencies 1.17.2 is pinned for 27.2).
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+jobs:
+  hexcore:
+    name: HexCore
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: HexCore/.build
+          key: hexcore-${{ runner.os }}-${{ hashFiles('HexCore/Package.resolved') }}
+          restore-keys: hexcore-${{ runner.os }}-
+      - name: swift test
+        working-directory: HexCore
+        run: swift test
+
+  app:
+    name: App
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Metal toolchain
+        # MLX compiles Metal shaders; Xcode 26+ ships the Metal compiler as a separate component.
+        run: |
+          if ! xcrun -f metal >/dev/null 2>&1 || ! xcrun metal -v >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+      - uses: actions/cache@v4
+        with:
+          path: ~/spm-cache
+          key: spm-${{ runner.os }}-${{ hashFiles('Hex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: spm-${{ runner.os }}-
+      - name: Test
+        run: |
+          mkdir -p build
+          xcodebuild test \
+            -scheme Hex \
+            -destination 'platform=macOS,arch=arm64' \
+            -skipMacroValidation -skipPackagePluginValidation \
+            -clonedSourcePackagesDirPath ~/spm-cache \
+            -derivedDataPath build \
+            -resultBundlePath build/Tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            > build/xcodebuild.log 2>&1 || status=$?
+          grep -E "error:|failed on|skipped on|\*\* TEST" build/xcodebuild.log || true
+          [ -z "${status:-}" ] && grep -q "\*\* TEST SUCCEEDED \*\*" build/xcodebuild.log
+      - name: Upload results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-tests
+          path: |
+            build/Tests.xcresult
+            build/xcodebuild.log
+          retention-days: 7
