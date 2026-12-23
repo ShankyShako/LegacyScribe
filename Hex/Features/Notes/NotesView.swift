@@ -528,6 +528,21 @@ private struct NotesIntroView: View {
 				Text("Settings")
 			}
 
+			Section {
+				Label {
+					Toggle("Remind me to tell people they\u{2019}re recorded", isOn: Binding(
+						get: { store.hexSettings.notesConsentReminder },
+						set: { store.send(.setConsentReminder($0)) }
+					))
+					Text("The Notes pill says so for the first seconds of each session. In many places everyone in a conversation has to agree to being recorded.")
+						.settingsCaption()
+				} icon: {
+					Image(systemName: "person.wave.2")
+				}
+			} header: {
+				Text("Recording others")
+			}
+
 			speakersSection
 		}
 		.formStyle(.grouped)
@@ -1287,14 +1302,14 @@ struct NotesTrimStrip: View {
 	}
 }
 
-/// The naming popover (option A): a name, "Recognise this voice in future sessions" (on by default), Cancel
-/// and Save. A voice that is already saved has no box: renaming it renames the saved voice too.
+/// The naming popover (option A): a name, "Recognise this voice in future sessions" (off by default since
+/// 2026-12-23, public-release #7: only with the person's OK), Cancel and Save. A voice that is already saved has no box: renaming it renames the saved voice too.
 struct NotesSpeakerNamingForm: View {
 	var paragraph: NotesSpeakerParagraph
 	var onSave: (String, Bool, Bool) -> Void
 	var onCancel: () -> Void
 	@State private var name: String
-	@State private var remember = true
+	@State private var remember = false
 	/// "Same person, new name" (true) or "Someone else" (false), asked only when a saved voice gets a name that
 	/// isn't near its saved one.
 	@State private var samePerson = false
@@ -1310,6 +1325,11 @@ struct NotesSpeakerNamingForm: View {
 	}
 
 	private var voiceKnown: Bool { paragraph.recognised || paragraph.voiceSaved }
+	/// Whose OK the caption asks for: "Dana\u{2019}s", or "their" before a name is typed.
+	private var consentOwner: String {
+		guard let cleaned, !SpeakerRegistry.isSelfName(cleaned) else { return "their" }
+		return "\(cleaned)\u{2019}s"
+	}
 	private var cleaned: String? { SpeakerNaming.cleaned(name) }
 	/// The recognised speaker's saved name (its chip shows it).
 	private var savedName: String? { voiceKnown ? paragraph.label : nil }
@@ -1352,8 +1372,15 @@ struct NotesSpeakerNamingForm: View {
 						.fixedSize(horizontal: false, vertical: true)
 				}
 			} else {
-				Toggle("Recognise this voice in future sessions", isOn: $remember)
-					.toggleStyle(.checkbox)
+				VStack(alignment: .leading, spacing: 3) {
+					Toggle("Recognise this voice in future sessions", isOn: $remember)
+						.toggleStyle(.checkbox)
+					Text("Only with \(consentOwner) OK: a voiceprint is saved on this Mac. Forget it any time under Speakers in the Notes tab.")
+						.font(.callout)
+						.foregroundStyle(.secondary)
+						.fixedSize(horizontal: false, vertical: true)
+						.padding(.leading, 20)
+				}
 			}
 			HStack {
 				Spacer()

@@ -37,6 +37,8 @@ struct TranscriptionFeature {
     var modeCycler: ModeCyclerBar?
     /// The notes session being recorded (Notes mode: tap the talk key to start, tap again to stop).
     var notesRecording: NotesRecording?
+    /// The one-time "Before you record a conversation" sheet is up; the session starts on its Start Notes.
+    var notesConsentPending = false
     /// The latest notice for the pill (notes, a kept failed dictation); a new `serial` shows it again.
     var notice: NoticeRequest?
     var error: String?
@@ -118,6 +120,8 @@ struct TranscriptionFeature {
 
     // Notes sessions
     case notesTapped
+    /// The consent sheet closed: Start Notes (with the reminder choice) or nil for Cancel.
+    case notesConsentAnswered(NotesConsentAnswer?)
     /// A press in Notes mode held past the tap window: it's a dictation, not a session.
     case notesHoldConfirmed
     /// A finished session in which nothing was heard was deleted.
@@ -167,6 +171,7 @@ struct TranscriptionFeature {
   @Dependency(\.speechPeek) var speechPeek
   @Dependency(\.liveCaption) var liveCaption
   @Dependency(\.notes) var notes
+  @Dependency(\.notesConsent) var notesConsent
 
   var body: some ReducerOf<Self> {
     Reduce { state, action in
@@ -296,6 +301,16 @@ struct TranscriptionFeature {
         guard state.isRecording else { return handleNotesStart(&state) }
         let discard = handleDiscard(&state)
         return .merge(discard, handleNotesStart(&state))
+
+      case let .notesConsentAnswered(answer):
+        state.notesConsentPending = false
+        guard let answer else { return .none }
+        state.$hexSettings.withLock {
+          $0.notesConsentShown = true
+          $0.notesConsentReminder = answer.remind
+        }
+        guard !state.isRecording, state.notesRecording == nil else { return .none }
+        return handleNotesStart(&state)
 
       case .notesHoldConfirmed:
         guard state.isRecording else { return .none }
@@ -745,6 +760,14 @@ private extension TranscriptionFeature {
 
 private extension TranscriptionFeature {
   func handleNotesStart(_ state: inout State) -> Effect<Action> {
+    // Public-release #7: the first session waits for "Before you record a conversation".
+    guard state.hexSettings.notesConsentShown else {
+      guard !state.notesConsentPending else { return .none }
+      state.notesConsentPending = true
+      return .run { [notesConsent, remind = state.hexSettings.notesConsentReminder] send in
+        await send(.notesConsentAnswered(await notesConsent.ask(remind)))
+      }
+    }
     state.notesRecording = NotesRecording(startedAt: now, source: state.hexSettings.notesRecordSource)
     state.$isNotesRecording.withLock { $0 = true }
     state.caption = nil
@@ -1943,6 +1966,8 @@ struct TranscriptionView: View {
   /// While the sample caption is dragged: where it started, and the spot it has reached.
   @State private var dragStart: CGPoint?
   @State private var dragSpot: CaptionSpot?
+  /// The start of the session whose "let everyone know" seconds are over (public-release #7).
+  @State private var remindedSession: Date?
   @Shared(.hexSettings) private var hexSettings: HexSettings
   @Shared(.isPlacingCaption) private var isPlacingCaption: Bool
   private let screen = VisibleScreen.shared
@@ -1972,7 +1997,10 @@ struct TranscriptionView: View {
   private var visibleNotice: DictationNotice? {
     if let notice { return notice }
     if store.superActive { return .superOn }
-    if let notes = store.notesRecording { return .notesRecording(since: notes.startedAt, macAudio: notes.source.hasMac, macBlocked: notes.macBlocked) }
+    if let notes = store.notesRecording {
+      let reminder = store.hexSettings.notesConsentReminder && remindedSession != notes.startedAt
+      return .notesRecording(since: notes.startedAt, macAudio: notes.source.hasMac, macBlocked: notes.macBlocked, reminder: reminder)
+    }
     // Undo waits out a new dictation and comes back after it.
     if store.cancelled != nil, !store.isRecording, !store.isProcessing { return .cancelled }
     guard store.isRecording else { return nil }
@@ -2139,6 +2167,12 @@ struct TranscriptionView: View {
     }
     .onChange(of: store.notice) { _, request in
       if let request { show(request.notice) }
+    }
+    .task(id: store.notesRecording?.startedAt) {
+      guard let start = store.notesRecording?.startedAt else { return }
+      let left = start.addingTimeInterval(DictationNotice.notesReminderSeconds).timeIntervalSinceNow
+      try? await Task.sleep(for: .seconds(max(0, left)))
+      remindedSession = start
     }
     .task(id: noticeID) {
       guard let hold = notice?.holdDuration else { return }

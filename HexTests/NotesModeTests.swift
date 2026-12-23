@@ -39,6 +39,64 @@ final class NotesModeTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: audioURL.path), "the dropped dictation's audio is deleted")
   }
 
+  /// Public-release #7: the first session waits for "Before you record a conversation"; Start Notes
+  /// records the reminder choice and starts it, and the sheet isn't shown again.
+  func testTheFirstSessionWaitsForTheConsentSheet() async {
+    let state = makeState()
+    state.$hexSettings.withLock { $0.notesConsentShown = false }
+    let asked = LockIsolated(0)
+    let store = TestStore(initialState: state) {
+      TranscriptionFeature()
+    } withDependencies: {
+      $0.date.now = Date(timeIntervalSince1970: 1_000)
+      $0.continuousClock = TestClock()
+      $0.notesConsent.ask = { remind in
+        asked.withValue { $0 += 1 }
+        XCTAssertTrue(remind, "the box starts ticked")
+        return NotesConsentAnswer(remind: false)
+      }
+      $0.notes.start = { "2026-12-23-100000" }
+      $0.sleepManagement.preventSleep = { _ in }
+      $0.soundEffects.play = { _ in }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.notesTapped)
+    XCTAssertNil(store.state.notesRecording, "nothing records before the answer")
+    XCTAssertTrue(store.state.notesConsentPending)
+    await store.receive(\.notesConsentAnswered)
+    XCTAssertNotNil(store.state.notesRecording)
+    XCTAssertTrue(store.state.hexSettings.notesConsentShown)
+    XCTAssertFalse(store.state.hexSettings.notesConsentReminder)
+    await store.receive(\.notesStarted)
+    XCTAssertEqual(asked.value, 1)
+    await store.skipInFlightEffects()
+  }
+
+  func testCancellingTheConsentSheetStartsNothingAndAsksAgain() async {
+    let state = makeState()
+    state.$hexSettings.withLock { $0.notesConsentShown = false }
+    let asked = LockIsolated(0)
+    let store = TestStore(initialState: state) {
+      TranscriptionFeature()
+    } withDependencies: {
+      $0.notesConsent.ask = { _ in
+        asked.withValue { $0 += 1 }
+        return nil
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.notesTapped)
+    await store.receive(\.notesConsentAnswered)
+    XCTAssertNil(store.state.notesRecording)
+    XCTAssertFalse(store.state.notesConsentPending)
+    XCTAssertFalse(store.state.hexSettings.notesConsentShown)
+    await store.send(.notesTapped)
+    await store.receive(\.notesConsentAnswered)
+    XCTAssertEqual(asked.value, 2)
+  }
+
   func testAHoldPastTheTapWindowIsADictation() async {
     let clock = TestClock()
     let sounds = LockIsolated<[SoundEffect]>([])
@@ -104,6 +162,7 @@ final class NotesModeTests: XCTestCase {
     settings.rewriteMode = .notes
     settings.contextTermsEnabled = false
     settings.superEnabled = false
+    settings.notesConsentShown = true
     return TranscriptionFeature.State(
       hexSettings: Shared(value: settings),
       isRemappingScratchpadFocused: false,

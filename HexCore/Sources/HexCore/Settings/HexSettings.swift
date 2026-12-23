@@ -128,6 +128,10 @@ public struct HexSettings: Codable, Equatable, Sendable {
 	/// One-shot: the next Notes session keeps its audio chunks in `kept-audio/` (for testing speaker grouping).
 	/// Cleared when that session starts.
 	public var notesKeepNextSessionAudio: Bool
+	/// The Notes pill says "Recording · let everyone know" for the first seconds of each session.
+	public var notesConsentReminder: Bool
+	/// The one-time "Before you record a conversation" sheet was answered with Start Notes.
+	public var notesConsentShown: Bool
 	/// Dictation recordings older than this many days are deleted (the text stays); 0 keeps them forever.
 	public var audioRetentionDays: Int
 	/// No network at all (`NetworkPolicy`): only the on-device model rewrites, no update checks or downloads.
@@ -213,6 +217,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		notesSpeakerLabels: Bool = true,
 		notesRecordSource: NotesRecordSource = .microphone,
 		notesKeepNextSessionAudio: Bool = false,
+		notesConsentReminder: Bool = true,
+		notesConsentShown: Bool = false,
 		audioRetentionDays: Int = AudioRetention.dontKeep,
 		privateMode: Bool = false,
 		cancelUndoSeconds: Int = 30,
@@ -277,6 +283,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		self.notesSpeakerLabels = notesSpeakerLabels
 		self.notesRecordSource = notesRecordSource
 		self.notesKeepNextSessionAudio = notesKeepNextSessionAudio
+		self.notesConsentReminder = notesConsentReminder
+		self.notesConsentShown = notesConsentShown
 		self.audioRetentionDays = audioRetentionDays
 		self.privateMode = privateMode
 		self.cancelUndoSeconds = cancelUndoSeconds
@@ -366,6 +374,8 @@ private enum HexSettingKey: String, CodingKey, CaseIterable {
 	case notesSpeakerLabels
 	case notesRecordSource
 	case notesKeepNextSessionAudio
+	case notesConsentReminder
+	case notesConsentShown
 	case audioRetentionDays
 	case privateMode
 	case cancelUndoSeconds
@@ -556,6 +566,9 @@ private enum HexSettingsSchema {
 		SettingsField(.notesSpeakerLabels, keyPath: \.notesSpeakerLabels, default: defaults.notesSpeakerLabels).eraseToAny(),
 		SettingsField(.notesRecordSource, keyPath: \.notesRecordSource, default: defaults.notesRecordSource).eraseToAny(),
 		SettingsField(.notesKeepNextSessionAudio, keyPath: \.notesKeepNextSessionAudio, default: defaults.notesKeepNextSessionAudio).eraseToAny(),
+		SettingsField(.notesConsentReminder, keyPath: \.notesConsentReminder, default: defaults.notesConsentReminder).eraseToAny(),
+		// Saved settings see the sheet once too: it predates no choice of theirs.
+		SettingsField(.notesConsentShown, keyPath: \.notesConsentShown, default: defaults.notesConsentShown).eraseToAny(),
 		// Fresh installs keep no recordings (2026-12-22); a saved file without the key predates that.
 		SettingsField(.audioRetentionDays, keyPath: \.audioRetentionDays, default: AudioRetention.defaultDays).eraseToAny(),
 		SettingsField(.privateMode, keyPath: \.privateMode, default: defaults.privateMode).eraseToAny(),

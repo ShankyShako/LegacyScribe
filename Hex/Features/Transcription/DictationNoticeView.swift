@@ -14,7 +14,8 @@ enum DictationNotice: Equatable {
   /// Recording with Private mode on: nothing will leave the Mac.
   case recordingPrivate(RewriteMode)
   /// A notes session is recording; the pill counts up from its start. `macAudio`: the Mac's audio is recorded too.
-  case notesRecording(since: Date, macAudio: Bool, macBlocked: Bool = false)
+  /// `reminder`: the session's first seconds, which say "Recording · let everyone know" (public-release #7).
+  case notesRecording(since: Date, macAudio: Bool, macBlocked: Bool = false, reminder: Bool = false)
   /// The mic heard nothing while the Mac plays, or a call is on headphones: one button adds the Mac's audio
   /// (⌃⌥A does the same).
   case macAudioSuggested(MacAudioSuggestion)
@@ -101,7 +102,8 @@ enum DictationNotice: Equatable {
     switch self {
     case let .modeChanged(mode): mode.shortcutDescription
     case .macAudioSuggested: "Records every app on this Mac"
-    case .rewriteFellBack, .dictationKept, .recordingIn, .recordingPrivate, .notesRecording, .macAudioStarting, .macAudioOn, .macAudioOff, .notesEnding, .notesSaved, .notesStoppedSilent, .notesProblem, .notesDictating, .notesDiscarded, .superOn, .superFailed, .superHint, .cancelled, .undoSaved, .undoCopied: nil
+    case let .notesRecording(_, _, _, reminder): reminder ? "Recording \u{00B7} let everyone know" : nil
+    case .rewriteFellBack, .dictationKept, .recordingIn, .recordingPrivate, .macAudioStarting, .macAudioOn, .macAudioOff, .notesEnding, .notesSaved, .notesStoppedSilent, .notesProblem, .notesDictating, .notesDiscarded, .superOn, .superFailed, .superHint, .cancelled, .undoSaved, .undoCopied: nil
     }
   }
 
@@ -112,19 +114,29 @@ enum DictationNotice: Equatable {
     if case .macAudioSuggested = self { true } else { false }
   }
 
+  /// How long a session's pill says "let everyone know".
+  static let notesReminderSeconds: TimeInterval = 6
+
+  /// The detail goes on a second line under the title.
+  var stacksDetail: Bool {
+    if isMacAudioSuggestion { return true }
+    if case .notesRecording(_, _, _, true) = self { return true }
+    return false
+  }
+
   /// A notes session whose Mac audio is recorded: the pill carries a speaker glyph.
   var recordsMacAudio: Bool {
-    if case .notesRecording(_, true, _) = self { true } else { false }
+    if case .notesRecording(_, true, _, _) = self { true } else { false }
   }
 
   /// The Mac track is recorded but blocked or silent: the glyph is an orange slashed speaker.
   var macAudioBlocked: Bool {
-    if case .notesRecording(_, true, true) = self { true } else { false }
+    if case .notesRecording(_, true, true, _) = self { true } else { false }
   }
 
   /// Counts up after the title.
   var timerStart: Date? {
-    if case let .notesRecording(since, _, _) = self { since } else { nil }
+    if case let .notesRecording(since, _, _, _) = self { since } else { nil }
   }
 
   var tint: Color {
@@ -163,8 +175,8 @@ struct DictationNoticeView: View {
       Image(systemName: notice.systemImage)
         .font(.system(size: 11, weight: .semibold))
         .foregroundStyle(notice.tint)
-      if notice.isMacAudioSuggestion, let detail = notice.detail {
-        // Two lines: the title, then what the button would record.
+      if notice.stacksDetail, let detail = notice.detail {
+        // Two lines: the title, then what the button would record (or the session's reminder).
         VStack(alignment: .leading, spacing: 1) {
           Text(notice.title)
             .font(.system(size: 12, weight: .medium))
@@ -252,6 +264,7 @@ struct DictationNoticeView: View {
     DictationNoticeView(notice: .recordingIn(.raw))
     DictationNoticeView(notice: .rewriteFellBack)
     DictationNoticeView(notice: .notesRecording(since: .now.addingTimeInterval(-754), macAudio: false))
+    DictationNoticeView(notice: .notesRecording(since: .now.addingTimeInterval(-3), macAudio: false, reminder: true))
     DictationNoticeView(notice: .macAudioSuggested(.quietMic), onAddMacAudio: {})
     DictationNoticeView(notice: .macAudioSuggested(.callOnHeadphones), onAddMacAudio: {})
     DictationNoticeView(notice: .macAudioOn)

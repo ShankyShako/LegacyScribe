@@ -94,6 +94,7 @@ struct NotesFeature {
 		case setModel(String)
 		case setExportFolder(URL?)
 		case setSpeakerLabels(Bool)
+		case setConsentReminder(Bool)
 		case voiceprintLoaded(Voiceprint?)
 		case learnVoice
 		case voiceLearningProgress(Double)
@@ -271,6 +272,10 @@ struct NotesFeature {
 
 			case let .setSpeakerLabels(enabled):
 				state.$hexSettings.withLock { $0.notesSpeakerLabels = enabled }
+				return .none
+
+			case let .setConsentReminder(enabled):
+				state.$hexSettings.withLock { $0.notesConsentReminder = enabled }
 				return .none
 
 			case let .voiceprintLoaded(voiceprint):

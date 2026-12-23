@@ -317,7 +317,7 @@ final class LiveCaptionTests: XCTestCase {
 
   private func makeState(captionEnabled: Bool) -> TranscriptionFeature.State {
     var state = TranscriptionFeature.State(
-      hexSettings: Shared(value: HexSettings(superEnabled: false, liveCaptionEnabled: captionEnabled)),
+      hexSettings: Shared(value: HexSettings(superEnabled: false, notesConsentShown: true, liveCaptionEnabled: captionEnabled)),
       isRemappingScratchpadFocused: false,
       modelBootstrapState: Shared(value: .init(isModelReady: true)),
       transcriptionHistory: Shared(value: TranscriptionHistory())

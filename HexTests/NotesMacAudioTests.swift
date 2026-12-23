@@ -204,6 +204,7 @@ final class NotesMacAudioTests: XCTestCase {
     var settings = HexSettings()
     settings.contextTermsEnabled = false
     settings.superEnabled = false
+    settings.notesConsentShown = true
     var state = TranscriptionFeature.State(
       hexSettings: Shared(value: settings),
       isRemappingScratchpadFocused: false,
