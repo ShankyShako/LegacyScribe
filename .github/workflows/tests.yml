@@ -17,39 +17,33 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
-  hexcore:
-    name: HexCore
+  test:
+    # One job, so a push waits for one macOS runner, not two (a second job once sat unassigned for 15 min).
+    name: HexCore and app
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
         with:
           path: HexCore/.build
           key: hexcore-${{ runner.os }}-${{ hashFiles('HexCore/Package.resolved') }}
           restore-keys: hexcore-${{ runner.os }}-
-      - name: swift test
+      - name: HexCore tests
         working-directory: HexCore
         run: swift test
-
-  app:
-    name: App
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
       - name: Metal toolchain
         # MLX compiles Metal shaders; Xcode 26+ ships the Metal compiler as a separate component.
         run: |
           if ! xcrun -f metal >/dev/null 2>&1 || ! xcrun metal -v >/dev/null 2>&1; then
             xcodebuild -downloadComponent MetalToolchain
           fi
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/spm-cache
           key: spm-${{ runner.os }}-${{ hashFiles('Hex.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
           restore-keys: spm-${{ runner.os }}-
-      - name: Test
+      - name: App tests
         run: |
           mkdir -p build
           xcodebuild test \
@@ -65,7 +59,7 @@ jobs:
           [ -z "${status:-}" ] && grep -q "\*\* TEST SUCCEEDED \*\*" build/xcodebuild.log
       - name: Upload results
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: app-tests
           path: |
