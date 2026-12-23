@@ -6,9 +6,10 @@ import SwiftUI
 private let appLogger = HexLog.app
 private let cacheLogger = HexLog.caches
 
-class HexAppDelegate: NSObject, NSApplicationDelegate {
+class HexAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 	var invisibleWindow: InvisibleWindow?
 	var settingsWindow: NSWindow?
+	private var firstRunWindow: NSWindow?
 	var statusItem: NSStatusItem!
 	private var launchedAtLogin = false
 	private var privateModeObservation: AnyCancellable?
@@ -71,7 +72,11 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 			return
 		}
 
-		presentSettingsView()
+		if hexSettings.firstRunGuideDone {
+			presentSettingsView()
+		} else {
+			presentFirstRunGuide()
+		}
 		NSApp.activate(ignoringOtherApps: true)
 	}
 
@@ -148,6 +153,40 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 		self.settingsWindow = settingsWindow
 	}
 
+	func presentFirstRunGuide() {
+		if let firstRunWindow {
+			firstRunWindow.makeKeyAndOrderFront(nil)
+			NSApp.activate(ignoringOtherApps: true)
+			return
+		}
+
+		let window = NSWindow(
+			contentRect: .init(x: 0, y: 0, width: FirstRunGuideView.width, height: 720),
+			styleMask: [.titled, .closable, .miniaturizable, .resizable],
+			backing: .buffered,
+			defer: false
+		)
+		window.title = "Set up LegacyScribe"
+		window.contentView = NSHostingView(rootView: FirstRunGuideWindowContent(store: HexApp.appStore) { [weak window] in
+			window?.close()
+		})
+		window.isReleasedWhenClosed = false
+		window.contentMinSize = .init(width: FirstRunGuideView.width, height: 480)
+		window.contentMaxSize = .init(width: FirstRunGuideView.width, height: 1200)
+		window.delegate = self
+		window.center()
+		window.makeKeyAndOrderFront(nil)
+		NSApp.activate(ignoringOtherApps: true)
+		firstRunWindow = window
+	}
+
+	/// Only the guide sets a delegate. Dropping its view ends the permission polling.
+	func windowWillClose(_ notification: Notification) {
+		guard let window = notification.object as? NSWindow, window === firstRunWindow else { return }
+		window.contentView = nil
+		firstRunWindow = nil
+	}
+
 	@objc private func handleAppModeUpdate() {
 		Task {
 			await updateAppMode()
@@ -155,7 +194,12 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 	}
 
 	@objc private func handlePresentSettingsWindow() {
-		presentSettingsView()
+		// A dictation before the speech model is in asks for Settings: during first run the guide is where it downloads.
+		if firstRunWindow != nil {
+			presentFirstRunGuide()
+		} else {
+			presentSettingsView()
+		}
 	}
 
 	@MainActor
@@ -180,7 +224,11 @@ class HexAppDelegate: NSObject, NSApplicationDelegate {
 	}
 
 	func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
-		presentSettingsView()
+		if firstRunWindow != nil {
+			presentFirstRunGuide()
+		} else {
+			presentSettingsView()
+		}
 		return true
 	}
 

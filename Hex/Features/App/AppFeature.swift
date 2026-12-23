@@ -182,6 +182,9 @@ struct AppFeature {
         state.coach = .init()
         return .none
 
+      case .settings(.firstRun(.refreshPermissions)):
+        return .send(.checkPermissions)
+
       case .settings:
         return .none
 

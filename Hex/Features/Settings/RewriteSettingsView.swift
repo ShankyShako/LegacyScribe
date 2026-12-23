@@ -220,7 +220,7 @@ private struct RewriteProviderSection: View {
 						store.send(provider == .onDevice ? .testRewriteEndpoint(role) : .connectRewriteEndpoint(role))
 					}
 					.disabled(provider == .onDevice && !store.state.isRewriteReady(role))
-					statusView
+					RewriteStatusView(status: store.rewriteStatus[role])
 					Spacer(minLength: 0)
 				}
 				Text(provider.isCloud
@@ -329,10 +329,14 @@ private struct RewriteProviderSection: View {
 		let providers = byProvider.keys.sorted().map { (name: $0, models: byProvider[$0]!.sorted()) }
 		return (ungrouped.sorted(), providers)
 	}
+}
 
-	@ViewBuilder
-	private var statusView: some View {
-		switch store.rewriteStatus[role] {
+/// What "Check connection" last reported.
+struct RewriteStatusView: View {
+	let status: RewriteEndpointStatus?
+
+	var body: some View {
+		switch status {
 		case let .working(message):
 			HStack(spacing: 4) {
 				ProgressView().controlSize(.small)

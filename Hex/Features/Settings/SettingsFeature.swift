@@ -73,6 +73,9 @@ struct SettingsFeature {
     var localModelProgress: [LocalLLMModel: Double] = [:]
     var localModelError: String?
 
+    // First-run guide.
+    var firstRun = FirstRunGuideState()
+
     func apiKey(for role: RewriteEndpointRole) -> String {
       rewriteAPIKeys[hexSettings.endpoint(for: role).keychainAccount(role)] ?? ""
     }
@@ -93,6 +96,9 @@ struct SettingsFeature {
 
   enum Action: BindableAction {
     case binding(BindingAction<State>)
+
+    // First-run guide
+    case firstRun(FirstRunGuideAction)
 
     // Existing
     case task
@@ -215,6 +221,7 @@ struct SettingsFeature {
   @Dependency(\.keychain) var keychain
   @Dependency(\.localLLM) var localLLM
   @Dependency(\.coach) var coach
+  @Dependency(\.userNotice) var userNotice
 
   private func deleteAudioEffect(for transcripts: [Transcript]) -> Effect<Action> {
     .run { [transcriptPersistence] _ in
@@ -325,12 +332,11 @@ struct SettingsFeature {
 
         return .none
 
+      case let .firstRun(action):
+        return reduceFirstRun(&state, action)
+
       case .task:
-        for role in RewriteEndpointRole.allCases {
-          let account = state.hexSettings.endpoint(for: role).keychainAccount(role)
-          state.rewriteAPIKeys[account] = keychain.read(account) ?? ""
-        }
-        state.localModelsDownloaded = Set(LocalLLMModel.allCases.filter(localLLM.isDownloaded))
+        loadRewriteState(&state)
         if let url = Bundle.main.url(forResource: "languages", withExtension: "json"),
           let data = try? Data(contentsOf: url),
           let languages = try? JSONDecoder().decode([Language].self, from: data)
@@ -813,10 +819,11 @@ struct SettingsFeature {
             }
           }
         }
-        return .none
+        return finishFirstRunCloudSwap(&state, downloaded: model)
 
       case let .cancelLocalModelDownload(model):
         state.localModelProgress[model] = nil
+        state.firstRun.cloudUntilDownloaded = false
         return .cancel(id: LocalModelDownloadID(model: model))
 
       case let .deleteLocalModel(model):
@@ -862,6 +869,12 @@ struct SettingsFeature {
         return .none
 
       // Model Management
+      case .modelDownload(.modelsLoaded):
+        return startFirstRunSpeechDownload(&state)
+
+      case .modelDownload(.downloadCompleted):
+        return startFirstRunLocalDownload(&state)
+
       case .modelDownload:
         return .none
       
@@ -970,6 +983,193 @@ struct SettingsFeature {
         return .none
 
       }
+    }
+  }
+}
+
+// MARK: - First-run guide
+
+/// The guide's own state; everything else it shows is Settings state.
+struct FirstRunGuideState: Equatable {
+  /// Nil until the guide has appeared.
+  var machine: MachineProbe?
+  var showsChoices = false
+  /// The speech download starts once the model list is in.
+  var speechQueued = false
+  /// The on-device model downloads after the speech model.
+  var localQueued = false
+  /// A cloud AI was picked while the on-device model was on its way: it takes over when it lands.
+  var cloudUntilDownloaded = false
+  /// "Paste words as heard": no on-device download. The mode stays as it is: a slot that isn't set up is skipped silently.
+  var rewriteSkipped = false
+
+  /// The on-device model for this Mac.
+  var pickedModel: LocalLLMModel {
+    machine.map { LocalLLMModel.recommended(physicalMemoryBytes: $0.physicalMemoryBytes) } ?? .recommended
+  }
+}
+
+enum FirstRunRewrite: Equatable {
+  case onDevice
+  case cloud(RewriteProvider)
+  case skip
+}
+
+enum FirstRunGuideAction: Equatable {
+  case appeared(MachineProbe)
+  /// Forwarded to AppFeature, which owns the permission state.
+  case refreshPermissions
+  case toggleChoices
+  case choose(FirstRunRewrite)
+  case done
+}
+
+extension SettingsFeature.State {
+  /// The on-device model the guide is about: the one in use if it's on disk, else the pick for this Mac.
+  var firstRunLocalModel: LocalLLMModel {
+    let endpoint = hexSettings.rewritePrimary
+    if endpoint.provider == .onDevice, let model = localModelsDownloaded.first(where: { $0.repository == endpoint.model }) {
+      return model
+    }
+    return localModelsDownloaded.contains(firstRun.pickedModel)
+      ? firstRun.pickedModel
+      : LocalLLMModel.allCases.first(where: localModelsDownloaded.contains) ?? firstRun.pickedModel
+  }
+}
+
+extension SettingsFeature {
+  private func loadRewriteState(_ state: inout State) {
+    for role in RewriteEndpointRole.allCases {
+      let account = state.hexSettings.endpoint(for: role).keychainAccount(role)
+      state.rewriteAPIKeys[account] = keychain.read(account) ?? ""
+    }
+    state.localModelsDownloaded = Set(LocalLLMModel.allCases.filter(localLLM.isDownloaded))
+  }
+
+  private func reduceFirstRun(_ state: inout State, _ action: FirstRunGuideAction) -> Effect<Action> {
+    switch action {
+    case let .appeared(machine):
+      state.firstRun.machine = machine
+      loadRewriteState(&state)
+      state.firstRun.speechQueued = true
+      let target = state.firstRunLocalModel
+      let skipped = state.firstRun.rewriteSkipped
+      let isDownloaded = state.localModelsDownloaded.contains(target)
+      if state.hexSettings.rewritePrimary.provider == .onDevice {
+        setOnDevicePrimary(&state, model: target)
+      }
+      state.firstRun.localQueued = !skipped && !isDownloaded && state.localModelProgress[target] == nil
+      // A guide reopened with a cloud AI picked and the download unfinished still owes the swap.
+      if state.hexSettings.rewritePrimary.provider.needsAPIKey, !skipped, !isDownloaded,
+         target.fit(on: machine).reason == nil {
+        state.firstRun.cloudUntilDownloaded = true
+      }
+      if !skipped, !isDownloaded, target.fit(on: machine).reason != nil {
+        state.firstRun.showsChoices = true
+      }
+      return .send(.modelDownload(.fetchModels))
+
+    case .refreshPermissions:
+      return .none
+
+    case .toggleChoices:
+      state.firstRun.showsChoices.toggle()
+      return .none
+
+    case let .choose(choice):
+      return chooseFirstRunRewrite(&state, choice)
+
+    case .done:
+      state.$hexSettings.withLock { $0.firstRunGuideDone = true }
+      // A cloud AI picked but never given a key would leave the on-device model unused.
+      let primary = state.hexSettings.rewritePrimary
+      let target = state.firstRunLocalModel
+      if primary.provider.needsAPIKey, !state.isRewriteReady(.primary),
+         state.localModelsDownloaded.contains(target) || state.localModelProgress[target] != nil {
+        state.firstRun.cloudUntilDownloaded = false
+        setOnDevicePrimary(&state, model: target)
+      }
+      return .none
+    }
+  }
+
+  private func setOnDevicePrimary(_ state: inout State, model: LocalLLMModel) {
+    var endpoint = state.hexSettings.rewritePrimary.provider == .onDevice
+      ? state.hexSettings.rewritePrimary
+      : RewriteEndpoint.preset(.onDevice)
+    endpoint.model = model.repository
+    state.$hexSettings.withLock { $0.rewritePrimary = endpoint }
+  }
+
+  private func chooseFirstRunRewrite(_ state: inout State, _ choice: FirstRunRewrite) -> Effect<Action> {
+    let target = state.firstRunLocalModel
+    state.firstRun.rewriteSkipped = choice == .skip
+    switch choice {
+    case .onDevice:
+      state.firstRun.cloudUntilDownloaded = false
+      setOnDevicePrimary(&state, model: target)
+      guard !state.localModelsDownloaded.contains(target), state.localModelProgress[target] == nil else { return .none }
+      state.firstRun.localQueued = true
+      return startFirstRunLocalDownload(&state)
+
+    case let .cloud(provider):
+      if state.firstRun.localQueued || state.localModelProgress[target] != nil,
+         target.fit(on: state.firstRun.machine).reason == nil {
+        state.firstRun.cloudUntilDownloaded = true
+      }
+      return .send(.setRewriteProvider(.primary, provider))
+
+    case .skip:
+      state.firstRun.localQueued = false
+      state.firstRun.cloudUntilDownloaded = false
+      state.firstRun.showsChoices = false
+      return state.localModelProgress[target] == nil ? .none : .send(.cancelLocalModelDownload(target))
+    }
+  }
+
+  private func startFirstRunSpeechDownload(_ state: inout State) -> Effect<Action> {
+    guard state.firstRun.speechQueued else { return .none }
+    state.firstRun.speechQueued = false
+    if state.modelDownload.selectedModelIsDownloaded {
+      return startFirstRunLocalDownload(&state)
+    }
+    let speech = ParakeetModel.multilingualV3.identifier
+    if let info = state.modelDownload.curatedModels[id: speech], info.fit(on: state.firstRun.machine).reason != nil {
+      return .none
+    }
+    return .send(.modelDownload(.downloadModel(speech)))
+  }
+
+  private func startFirstRunLocalDownload(_ state: inout State) -> Effect<Action> {
+    guard state.firstRun.localQueued, state.modelDownload.selectedModelIsDownloaded else { return .none }
+    state.firstRun.localQueued = false
+    let target = state.firstRunLocalModel
+    guard !state.localModelsDownloaded.contains(target), target.fit(on: state.firstRun.machine).reason == nil else {
+      return .none
+    }
+    return .send(.downloadLocalModel(target))
+  }
+
+  /// The on-device model landed while a cloud AI stood in: it becomes the main AI, the cloud one the backup.
+  private func finishFirstRunCloudSwap(_ state: inout State, downloaded model: LocalLLMModel) -> Effect<Action> {
+    guard state.firstRun.cloudUntilDownloaded, state.localModelsDownloaded.contains(model) else { return .none }
+    state.firstRun.cloudUntilDownloaded = false
+    let cloud = state.hexSettings.rewritePrimary
+    // No key yet: nothing was set up to keep as a backup (Done puts the on-device model back).
+    guard cloud.provider.needsAPIKey, state.isRewriteReady(.primary) else { return .none }
+    state.$hexSettings.withLock {
+      $0.rewriteFallback = cloud
+      $0.rewriteFallbackEnabled = true
+    }
+    setOnDevicePrimary(&state, model: model)
+    state.rewriteStatus = [:]
+    state.rewriteModelOptions = [:]
+    HexLog.rewrite.notice("On-device model ready; \(cloud.provider.rawValue, privacy: .public) is now the backup")
+    return .run { [userNotice] _ in
+      await userNotice.post(
+        "Rewrites now run on this Mac",
+        "\(model.displayName) has downloaded. \(cloud.provider.displayName) is now the backup."
+      )
     }
   }
 }

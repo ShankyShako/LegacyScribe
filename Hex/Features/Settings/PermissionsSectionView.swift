@@ -36,7 +36,7 @@ struct PermissionsSectionView: View {
 			if store.hotkeyPermissionState.inputMonitoring != .granted {
 				Label {
 					HStack {
-						Text("Input Monitoring is required so Hex can listen for your hotkey.")
+						Text("Input Monitoring is required so LegacyScribe can listen for your hotkey.")
 							.font(.callout)
 							.foregroundStyle(.primary)
 						Spacer(minLength: 12)

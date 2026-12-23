@@ -29,6 +29,9 @@ struct HexApp: App {
             MenuBarRewriteModePicker()
             MenuBarPrivateModeToggle()
 
+            MenuBarSetUpButton {
+                appDelegate.presentFirstRunGuide()
+            }
             Button("Settings…") {
                 appDelegate.presentSettingsView()
             }.keyboardShortcut(",")

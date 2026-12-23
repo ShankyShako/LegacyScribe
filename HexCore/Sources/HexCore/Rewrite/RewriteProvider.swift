@@ -192,6 +192,11 @@ public enum LocalLLMModel: String, CaseIterable, Identifiable, Sendable {
 
 	public static let recommended = LocalLLMModel.balanced
 
+	/// What the first-run guide picks for this Mac: the small model below 16 GB of memory, else `recommended`.
+	public static func recommended(physicalMemoryBytes: UInt64) -> LocalLLMModel {
+		ModelFit.memoryGB(physicalMemoryBytes) < LocalLLMModel.balanced.minimumMemoryGB ? .small : .balanced
+	}
+
 	public var id: String { rawValue }
 	public var repository: String { rawValue }
 

@@ -132,6 +132,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 	public var notesConsentReminder: Bool
 	/// The one-time "Before you record a conversation" sheet was answered with Start Notes.
 	public var notesConsentShown: Bool
+	/// The first-run guide's Done was pressed. False only on fresh installs, which see the guide at launch.
+	public var firstRunGuideDone: Bool
 	/// Dictation recordings older than this many days are deleted (the text stays); 0 keeps them forever.
 	public var audioRetentionDays: Int
 	/// No network at all (`NetworkPolicy`): only the on-device model rewrites, no update checks or downloads.
@@ -219,6 +221,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		notesKeepNextSessionAudio: Bool = false,
 		notesConsentReminder: Bool = true,
 		notesConsentShown: Bool = false,
+		firstRunGuideDone: Bool = false,
 		audioRetentionDays: Int = AudioRetention.dontKeep,
 		privateMode: Bool = false,
 		cancelUndoSeconds: Int = 30,
@@ -285,6 +288,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		self.notesKeepNextSessionAudio = notesKeepNextSessionAudio
 		self.notesConsentReminder = notesConsentReminder
 		self.notesConsentShown = notesConsentShown
+		self.firstRunGuideDone = firstRunGuideDone
 		self.audioRetentionDays = audioRetentionDays
 		self.privateMode = privateMode
 		self.cancelUndoSeconds = cancelUndoSeconds
@@ -376,6 +380,7 @@ private enum HexSettingKey: String, CodingKey, CaseIterable {
 	case notesKeepNextSessionAudio
 	case notesConsentReminder
 	case notesConsentShown
+	case firstRunGuideDone
 	case audioRetentionDays
 	case privateMode
 	case cancelUndoSeconds
@@ -569,6 +574,8 @@ private enum HexSettingsSchema {
 		SettingsField(.notesConsentReminder, keyPath: \.notesConsentReminder, default: defaults.notesConsentReminder).eraseToAny(),
 		// Saved settings see the sheet once too: it predates no choice of theirs.
 		SettingsField(.notesConsentShown, keyPath: \.notesConsentShown, default: defaults.notesConsentShown).eraseToAny(),
+		// Only fresh installs (no file) see the first-run guide; a saved file without the key predates it.
+		SettingsField(.firstRunGuideDone, keyPath: \.firstRunGuideDone, default: true).eraseToAny(),
 		// Fresh installs keep no recordings (2026-12-22); a saved file without the key predates that.
 		SettingsField(.audioRetentionDays, keyPath: \.audioRetentionDays, default: AudioRetention.defaultDays).eraseToAny(),
 		SettingsField(.privateMode, keyPath: \.privateMode, default: defaults.privateMode).eraseToAny(),
