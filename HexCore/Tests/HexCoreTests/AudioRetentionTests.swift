@@ -114,4 +114,21 @@ struct AudioRetentionTests {
 		#expect(roundTripped.audioRetentionDays == AudioRetention.dontKeep)
 		#expect(roundTripped.captureSentEdits == false)
 	}
+
+	@Test
+	func sentPairsExpireAfterTheirDays() {
+		var old = edit(nil, pasted: "a", sent: "b")
+		old.timestamp = now.addingTimeInterval(-91 * 86_400)
+		var recent = edit(nil, pasted: "a", sent: "b")
+		recent.timestamp = now.addingTimeInterval(-89 * 86_400)
+		#expect(SentEditRetention.expired([old, recent], days: 90, now: now) == [old.id])
+		#expect(SentEditRetention.expired([old, recent], days: 0, now: now).isEmpty)
+	}
+
+	@Test
+	func freshInstallsKeepSentPairs90DaysSavedSettingsForever() throws {
+		#expect(HexSettings().sentEditRetentionDays == 90)
+		let saved = try JSONDecoder().decode(HexSettings.self, from: Data("{}".utf8))
+		#expect(saved.sentEditRetentionDays == 0)
+	}
 }

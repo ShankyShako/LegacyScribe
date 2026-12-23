@@ -139,3 +139,17 @@ public enum SentEditExtractor {
 		return segment
 	}
 }
+
+/// How long sent-text pairs are kept (`HexSettings.sentEditRetentionDays`). Deleting a pair also unpins the
+/// recording it kept (`AudioRetention.pinned`), so that audio then expires by the recordings setting.
+public enum SentEditRetention {
+	/// Fresh installs (2026-12-22). Settings saved before then keep pairs forever (0).
+	public static let defaultDays = 90
+
+	/// IDs of pairs older than `days`; none when `days` is 0 or less.
+	public static func expired(_ edits: [SentEdit], days: Int, now: Date) -> Set<UUID> {
+		guard days > 0 else { return [] }
+		let cutoff = now.addingTimeInterval(-TimeInterval(days) * 24 * 60 * 60)
+		return Set(edits.lazy.filter { $0.timestamp < cutoff }.map(\.id))
+	}
+}

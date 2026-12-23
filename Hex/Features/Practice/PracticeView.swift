@@ -228,6 +228,10 @@ struct PracticeView: View {
 
 	// MARK: - Sent text
 
+	private static func keptFor(days: Int) -> String {
+		days > 0 ? " Each one is kept for \(days) days." : ""
+	}
+
 	private var recentEdited: [SentEdit] {
 		Array(store.sentEdits.edits.reversed().filter(\.wasEdited).prefix(10))
 	}
@@ -239,7 +243,7 @@ struct PracticeView: View {
 					get: { store.hexSettings.captureSentEdits },
 					set: { store.send(.setCaptureSentEdits($0)) }
 				))
-				Text("After a paste, pressing Enter in the same text box saves the version you sent, including your edits. History stays as it was, everything stays on this Mac, and terminals are skipped.")
+				Text("After a paste, pressing Enter in the same text box saves the version you sent, including your edits. History stays as it was, everything stays on this Mac, and terminals are skipped.\(Self.keptFor(days: store.hexSettings.sentEditRetentionDays))")
 					.settingsCaption()
 			} icon: {
 				Image(systemName: "return")

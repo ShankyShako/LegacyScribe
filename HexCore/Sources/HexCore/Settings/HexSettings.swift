@@ -90,6 +90,8 @@ public struct HexSettings: Codable, Equatable, Sendable {
 	public var contextTermsEnabled: Bool
 	/// Remember what each dictation became when Enter was pressed (`SentEdit`), read through Accessibility.
 	public var captureSentEdits: Bool
+	/// Sent-text pairs older than this many days are deleted (`SentEditRetention`); 0 keeps them forever.
+	public var sentEditRetentionDays: Int
 	/// Fit each paste to the text around the cursor: case, closing period, spaces (`InsertionAdjuster`).
 	public var matchSurroundingText: Bool
 	/// `legacyscribe://start`, `toggle` and `notes/start` may turn the microphone on (`URLAction`). Off by
@@ -195,6 +197,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		mergeIntoFieldEnabled: Bool = true,
 		contextTermsEnabled: Bool = true,
 		captureSentEdits: Bool = false,
+		sentEditRetentionDays: Int = SentEditRetention.defaultDays,
 		matchSurroundingText: Bool = true,
 		urlActionsEnabled: Bool = false,
 		superEnabled: Bool = true,
@@ -258,6 +261,7 @@ public struct HexSettings: Codable, Equatable, Sendable {
 		self.mergeIntoFieldEnabled = mergeIntoFieldEnabled
 		self.contextTermsEnabled = contextTermsEnabled
 		self.captureSentEdits = captureSentEdits
+		self.sentEditRetentionDays = sentEditRetentionDays
 		self.matchSurroundingText = matchSurroundingText
 		self.urlActionsEnabled = urlActionsEnabled
 		self.superEnabled = superEnabled
@@ -346,6 +350,7 @@ private enum HexSettingKey: String, CodingKey, CaseIterable {
 	case mergeIntoFieldEnabled
 	case contextTermsEnabled
 	case captureSentEdits
+	case sentEditRetentionDays
 	case matchSurroundingText
 	case urlActionsEnabled
 	case superEnabled
@@ -518,6 +523,8 @@ private enum HexSettingsSchema {
 		SettingsField(.contextTermsEnabled, keyPath: \.contextTermsEnabled, default: defaults.contextTermsEnabled).eraseToAny(),
 		// Fresh installs (no file) start with it off (2026-12-22); a saved file without the key predates that.
 		SettingsField(.captureSentEdits, keyPath: \.captureSentEdits, default: true).eraseToAny(),
+		// Fresh installs keep pairs 90 days (2026-12-22); a saved file without the key kept them forever.
+		SettingsField(.sentEditRetentionDays, keyPath: \.sentEditRetentionDays, default: 0).eraseToAny(),
 		SettingsField(.matchSurroundingText, keyPath: \.matchSurroundingText, default: defaults.matchSurroundingText).eraseToAny(),
 		SettingsField(.urlActionsEnabled, keyPath: \.urlActionsEnabled, default: defaults.urlActionsEnabled).eraseToAny(),
 		SettingsField(.superEnabled, keyPath: \.superEnabled, default: defaults.superEnabled).eraseToAny(),

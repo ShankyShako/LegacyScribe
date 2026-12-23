@@ -3,7 +3,7 @@ import Foundation
 import HexCore
 
 /// Deletes dictation recordings older than `audioRetentionDays` (all but failed ones, with "Don't keep") and
-/// marks their history entries; the text stays.
+/// marks their history entries; the text stays. Sent-text pairs older than `sentEditRetentionDays` go first.
 /// Also converts recordings still kept as WAV to FLAC (`RecordingCompression`), whatever the retention.
 /// Runs at launch and every few hours, since the app sits in the menu bar for days.
 enum AudioRetentionSweep {
@@ -16,6 +16,12 @@ enum AudioRetentionSweep {
 
 		compress()
 		sweepKeptNotesAudio(now: now)
+		// Before the audio: a deleted pair no longer pins its recording.
+		let expiredPairs = SentEditRetention.expired(sentEdits.edits, days: hexSettings.sentEditRetentionDays, now: now)
+		if !expiredPairs.isEmpty {
+			$sentEdits.withLock { $0.edits.removeAll { expiredPairs.contains($0.id) } }
+			HexLog.history.notice("Deleted \(expiredPairs.count) sent-text pairs older than \(hexSettings.sentEditRetentionDays) days")
+		}
 		let days = hexSettings.audioRetentionDays
 		guard days != 0 else { return }
 		let fm = FileManager.default

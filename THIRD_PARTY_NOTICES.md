@@ -30,5 +30,9 @@ Models (downloaded at runtime, not redistributed):
 | [Parakeet TDT](https://huggingface.co/FluidInference) (CoreML conversions by FluidInference) | CC-BY-4.0 |
 | [Qwen3 1.7B / 4B-Instruct-2507 / 8B](https://huggingface.co/Qwen) (4-bit MLX conversions by `mlx-community`) | Apache-2.0 |
 | [Silero VAD](https://github.com/snakers4/silero-vad) (CoreML conversion by FluidInference) | MIT |
+| [Whisper](https://github.com/openai/whisper) (Core ML conversions by Argmax) | MIT |
+
+The app shows these in About > Models and libraries, and ships every package's licence text in
+`Hex/Resources/Data/acknowledgements.txt` (`tools/acknowledgements.sh` writes it; re-run after adding or bumping a package).
 
 GPL-3.0 projects (VoiceInk, FluidVoice) were reviewed and **not** used; their code must not be copied here.

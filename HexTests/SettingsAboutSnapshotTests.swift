@@ -30,6 +30,10 @@ final class SettingsAboutSnapshotTests: XCTestCase {
 		try render(AboutView(store: makeStore()), height: 760, name: "about")
 	}
 
+	func testCreditsRenders() throws {
+		try render(CreditsView(), width: 520, height: 640, name: "credits")
+	}
+
 	func testSettingsRenders() throws {
 		try render(
 			SettingsView(

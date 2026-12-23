@@ -9,6 +9,7 @@ struct AboutView: View {
     @Bindable var store: StoreOf<SettingsFeature>
     @State private var updater = AppUpdater.shared
     @State private var showingChangelog = false
+    @State private var showingCredits = false
     @State private var copiedDiagnostics = false
     @Environment(\.openURL) private var openURL
 
@@ -108,14 +109,19 @@ struct AboutView: View {
             Section {
                 Label {
                     HStack {
-                        Text("Based on Hex by Kit Langton (MIT)")
+                        Text("Models and libraries")
                         Spacer()
-                        Link("View Hex on GitHub", destination: URL(string: "https://github.com/kitlangton/Hex/")!)
+                        Button("Show Credits") {
+                            showingCredits = true
+                        }
+                        .sheet(isPresented: $showingCredits) {
+                            CreditsView()
+                        }
                     }
                 } icon: {
-                    Image(systemName: "apple.terminal.on.rectangle")
+                    Image(systemName: "doc.text")
                 }
-                .labelStyle(.tile(.indigo))
+                .labelStyle(.tile(.settingsTileGray))
             }
         }
         .formStyle(.grouped)
