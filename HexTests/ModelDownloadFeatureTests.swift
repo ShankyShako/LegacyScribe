@@ -83,6 +83,28 @@ final class ModelDownloadFeatureTests: XCTestCase {
     XCTAssertEqual(store.state.hexSettings.selectedModel, ParakeetModel.englishV2.identifier)
   }
 
+  func testFirstRunKeepsParakeetWhenMacOSAlreadyHasApplesModel() async {
+    let selected = await selectionAfterLoading(firstRunGuideDone: false)
+    XCTAssertEqual(selected, ParakeetModel.multilingualV3.identifier)
+  }
+
+  func testApplesModelStandsInAfterTheFirstRun() async {
+    let selected = await selectionAfterLoading(firstRunGuideDone: true)
+    XCTAssertEqual(selected, AppleSpeech.identifier)
+  }
+
+  /// Parakeet v3 is selected but missing; only Apple's system model is installed.
+  private func selectionAfterLoading(firstRunGuideDone: Bool) async -> String {
+    let state = makeState(selectedModel: ParakeetModel.multilingualV3.identifier)
+    state.$hexSettings.withLock { $0.firstRunGuideDone = firstRunGuideDone }
+    let store = TestStore(initialState: state) { ModelDownloadFeature() }
+    store.exhaustivity = .off
+    await store.send(.modelsLoaded(
+      recommended: "", available: [ModelInfo(name: AppleSpeech.identifier, isDownloaded: true)]
+    ))
+    return store.state.hexSettings.selectedModel
+  }
+
   func testSelectedModelIsDownloadedMatchesPatterns() {
     var state = makeState(selectedModel: "distil*large-v3")
     state.availableModels = [

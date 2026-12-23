@@ -343,8 +343,13 @@ public struct ModelDownloadFeature {
 			// selection outright: availability scans can produce false negatives
 			// (e.g. after a dependency changes its cache layout), and wiping the
 			// setting turns a transient glitch into a permanent silent failure.
+			// Apple's model often comes with macOS, so during the first run it doesn't
+			// count: it would silently replace Parakeet, which the guide downloads.
+			let guideDone = state.hexSettings.firstRunGuideDone
 			if !state.selectedModelIsDownloaded,
-			   let installedModel = state.curatedModels.first(where: \.isDownloaded)
+			   let installedModel = state.curatedModels.first(where: {
+				$0.isDownloaded && (guideDone || $0.internalName != AppleSpeech.identifier)
+			   })
 			{
 				let fallback = resolvePattern(installedModel.internalName, from: Array(state.availableModels)) ?? installedModel.internalName
 				if fallback != state.selectedModel {

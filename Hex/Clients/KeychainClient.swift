@@ -20,7 +20,14 @@ struct KeychainError: Error, LocalizedError {
 }
 
 extension KeychainClient: DependencyKey {
-	static let service = "com.genovamongalo.LegacyScribe.rewrite"
+	static let service: String = {
+		let service = "com.genovamongalo.LegacyScribe.rewrite"
+		#if DEBUG
+		// A run on a scratch data root (StoragePaths) must not see or overwrite the user's real keys.
+		if ProcessInfo.processInfo.environment["LEGACYSCRIBE_DATA_ROOT"]?.isEmpty == false { return service + ".scratch" }
+		#endif
+		return service
+	}()
 
 	static var liveValue: Self {
 		func query(_ account: String) -> [String: Any] {
