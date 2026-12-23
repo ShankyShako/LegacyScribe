@@ -16,6 +16,10 @@ struct SpeechCoachSectionView: View {
 				))
 				Text("Shows how you speak: fillers, crutch words, pace and pauses, from your History recordings. Everything is worked out on this Mac.")
 					.settingsCaption()
+				if store.hexSettings.audioRetentionDays == AudioRetention.dontKeep || !store.hexSettings.saveTranscriptionHistory {
+					Text("Needs recordings: set History > Keep Recordings to a number of days. Only dictations made after that are analysed.")
+						.settingsCaption()
+				}
 			} icon: {
 				Image(systemName: "chart.line.downtrend.xyaxis")
 			}

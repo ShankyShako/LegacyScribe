@@ -2,7 +2,8 @@ import ComposableArchitecture
 import Foundation
 import HexCore
 
-/// Deletes dictation recordings older than `audioRetentionDays` and marks their history entries; the text stays.
+/// Deletes dictation recordings older than `audioRetentionDays` (all but failed ones, with "Don't keep") and
+/// marks their history entries; the text stays.
 /// Also converts recordings still kept as WAV to FLAC (`RecordingCompression`), whatever the retention.
 /// Runs at launch and every few hours, since the app sits in the menu bar for days.
 enum AudioRetentionSweep {
@@ -16,7 +17,7 @@ enum AudioRetentionSweep {
 		compress()
 		sweepKeptNotesAudio(now: now)
 		let days = hexSettings.audioRetentionDays
-		guard days > 0 else { return }
+		guard days != 0 else { return }
 		let fm = FileManager.default
 
 		let pinned = AudioRetention.pinned(by: sentEdits.edits)
@@ -46,7 +47,7 @@ enum AudioRetentionSweep {
 		}
 
 		if !expired.isEmpty || orphanCount > 0 {
-			HexLog.history.notice("Audio retention (\(days) days): deleted \(expired.count) recordings, \(orphanCount) orphaned files; kept \(pinned.count) pinned")
+			HexLog.history.notice("Audio retention (\(days == AudioRetention.dontKeep ? "don't keep" : "\(days) days", privacy: .public)): deleted \(expired.count) recordings, \(orphanCount) orphaned files; kept \(pinned.count) pinned")
 		}
 	}
 
@@ -69,6 +70,28 @@ enum AudioRetentionSweep {
 			fm.removeItemIfExists(at: folder.failedURL)
 		}
 		if !expired.isEmpty { HexLog.notes.notice("Deleted kept and failed audio of \(expired.count) Notes sessions older than \(AudioRetention.keptNotesAudioDays) days") }
+	}
+
+	/// Called once a dictation's text is out: with "Don't keep" its recording is deleted now (unless the entry
+	/// is a failure waiting for Retry), otherwise it's compressed.
+	static func settle(ids: Set<UUID>) {
+		@Shared(.hexSettings) var hexSettings: HexSettings
+		guard hexSettings.audioRetentionDays == AudioRetention.dontKeep else {
+			compress(ids: ids)
+			return
+		}
+		@Shared(.transcriptionHistory) var transcriptionHistory: TranscriptionHistory
+		var removed: [URL] = []
+		$transcriptionHistory.withLock { history in
+			for index in history.history.indices where ids.contains(history.history[index].id) {
+				let transcript = history.history[index]
+				guard transcript.failure == nil, transcript.audioRemoved != true else { continue }
+				history.history[index].audioRemoved = true
+				removed.append(transcript.audioPath)
+			}
+		}
+		// Marked first, so a crash leaves an entry that knows its audio is gone, and the sweep finds the file.
+		for url in removed { FileManager.default.removeItemIfExists(at: url) }
 	}
 
 	/// Converts the WAV recordings of `ids` (every entry when nil) to FLAC and points their entries at the new

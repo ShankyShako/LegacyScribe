@@ -5,14 +5,16 @@ import Testing
 struct AudioRetentionTests {
 	let now = Date(timeIntervalSince1970: 1_800_000_000)
 
-	func transcript(daysAgo: Double, audioRemoved: Bool? = nil) -> Transcript {
-		Transcript(
+	func transcript(daysAgo: Double, audioRemoved: Bool? = nil, failure: String? = nil) -> Transcript {
+		var transcript = Transcript(
 			timestamp: now.addingTimeInterval(-daysAgo * 86_400),
 			text: "hello",
 			audioPath: URL(fileURLWithPath: "/tmp/\(daysAgo).wav"),
 			duration: 1,
 			audioRemoved: audioRemoved
 		)
+		transcript.failure = failure
+		return transcript
 	}
 
 	func edit(_ transcriptID: UUID?, pasted: String, sent: String) -> SentEdit {
@@ -74,5 +76,42 @@ struct AudioRetentionTests {
 	func settingsWithoutTheKeyDefaultToThirtyDays() throws {
 		let settings = try JSONDecoder().decode(HexSettings.self, from: Data("{}".utf8))
 		#expect(settings.audioRetentionDays == 30)
+	}
+
+	@Test
+	func dontKeepExpiresEverySuccessfulRecordingAtOnce() {
+		let justNow = transcript(daysAgo: 0.0001)
+		let edited = transcript(daysAgo: 2)
+		let pinned: Set<UUID> = [edited.id]
+		#expect(Set(AudioRetention.expired([justNow, edited], pinned: pinned, days: AudioRetention.dontKeep, now: now)) == [justNow.id, edited.id])
+	}
+
+	@Test
+	func dontKeepHoldsAFailedRecordingForRetry() {
+		let failedRecently = transcript(daysAgo: 3, failure: "model error")
+		let failedLongAgo = transcript(daysAgo: 31, failure: "model error")
+		#expect(AudioRetention.expired([failedRecently, failedLongAgo], pinned: [], days: AudioRetention.dontKeep, now: now) == [failedLongAgo.id])
+	}
+
+	@Test
+	func dontKeepSparesOrphansUnderADayOld() {
+		let fresh = URL(fileURLWithPath: "/data/Recordings/fresh.wav")
+		let stale = URL(fileURLWithPath: "/data/Recordings/stale.wav")
+		let files = [(fresh, now.addingTimeInterval(-3600)), (stale, now.addingTimeInterval(-2 * 86_400))]
+		#expect(AudioRetention.orphans(files: files, referenced: [], days: AudioRetention.dontKeep, now: now) == [stale])
+	}
+
+	@Test
+	func freshInstallsKeepNoRecordingsAndRememberNothingSent() throws {
+		let fresh = HexSettings()
+		#expect(fresh.audioRetentionDays == AudioRetention.dontKeep)
+		#expect(fresh.captureSentEdits == false)
+		// A saved file without the keys predates the change and keeps the old behaviour.
+		let saved = try JSONDecoder().decode(HexSettings.self, from: Data("{}".utf8))
+		#expect(saved.captureSentEdits == true)
+		// A saved file round-trips whatever it holds.
+		let roundTripped = try JSONDecoder().decode(HexSettings.self, from: JSONEncoder().encode(fresh))
+		#expect(roundTripped.audioRetentionDays == AudioRetention.dontKeep)
+		#expect(roundTripped.captureSentEdits == false)
 	}
 }

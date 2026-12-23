@@ -16,7 +16,7 @@ struct HistorySectionView: View {
 					get: { store.hexSettings.saveTranscriptionHistory },
 					set: { store.send(.toggleSaveTranscriptionHistory($0)) }
 				))
-				Text("Save transcriptions and audio recordings for later access")
+				Text("Save what you dictate for later access")
 					.settingsCaption()
 			} icon: {
 				Image(systemName: "clock.arrow.circlepath")
@@ -63,6 +63,7 @@ struct HistorySectionView: View {
 							get: { store.hexSettings.audioRetentionDays },
 							set: { store.send(.setAudioRetentionDays($0)) }
 						)) {
+							Text("Don't keep").tag(AudioRetention.dontKeep)
 							Text("7 days").tag(7)
 							Text("14 days").tag(14)
 							Text("30 days").tag(30)
@@ -73,7 +74,7 @@ struct HistorySectionView: View {
 						.pickerStyle(.menu)
 						.frame(width: 120)
 					}
-					Text("Older audio is deleted; the text stays in history. Recordings you corrected before sending are kept.\(recordingsSizeText.map { " Recordings use \($0)." } ?? "")")
+					Text(retentionCaption)
 						.settingsCaption()
 						.task(id: store.hexSettings.audioRetentionDays) {
 							let bytes = await Task.detached(priority: .utility) { AudioRetentionSweep.recordingsSize() }.value
@@ -96,6 +97,16 @@ struct HistorySectionView: View {
 			}
 		}
 		.enableInjection()
+	}
+}
+
+private extension HistorySectionView {
+	var retentionCaption: String {
+		let size = recordingsSizeText.map { " Recordings use \($0)." } ?? ""
+		if store.hexSettings.audioRetentionDays == AudioRetention.dontKeep {
+			return "Audio is deleted as soon as the text is pasted; the text stays in history. A dictation that couldn't be transcribed keeps its recording for Retry for \(AudioRetention.failedDays) days. Keep recordings to replay them or use the Speech Coach.\(size)"
+		}
+		return "Older audio is deleted; the text stays in history. Recordings you corrected before sending are kept.\(size)"
 	}
 }
 

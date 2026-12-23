@@ -327,6 +327,8 @@ struct HistoryFeature {
 						history.history[index].rewriteFailures = redo.outcome.flatMap { $0.failures.isEmpty ? nil : $0.failures }
 						history.history[index].failure = nil
 					}
+					// No longer a failure: with "Don't keep" its recording goes now.
+					Task.detached(priority: .utility) { AudioRetentionSweep.settle(ids: [id]) }
 					// The user has moved on from the field it was meant for, so it's copied, not pasted.
 					await pasteboard.copy(redo.text)
 					historyLogger.notice("Retried a failed dictation with \(settings.selectedModel, privacy: .public)")
@@ -434,8 +436,12 @@ struct HistoryFeature {
 					history.history[index].rewriteFailures = nil
 					history.history[index].failure = nil
 				}
-				// Word timings were placed for the old words; the next playback works them out again.
-				return .run { _ in try? ScribeStore.app.saveWords([], for: id, source: "") }
+				// Word timings were placed for the old words; the next playback works them out again. A replaced
+				// failure is now a dictation like any other, so "Don't keep" applies to its recording.
+				return .run { _ in
+					try? ScribeStore.app.saveWords([], for: id, source: "")
+					AudioRetentionSweep.settle(ids: [id])
+				}
 
 			case let .dismissAlternate(id):
 				state.alternates[id] = nil

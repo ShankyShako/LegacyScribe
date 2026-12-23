@@ -1716,7 +1716,7 @@ private extension TranscriptionFeature {
     timeline.postProcessed = stampLatency("postProcessed")
     guard paste else {
       if let savedTranscriptID {
-        Task.detached(priority: .utility) { AudioRetentionSweep.compress(ids: [savedTranscriptID]) }
+        Task.detached(priority: .utility) { AudioRetentionSweep.settle(ids: [savedTranscriptID]) }
       }
       return
     }
@@ -1770,8 +1770,8 @@ private extension TranscriptionFeature {
     }
 
     if let savedTranscriptID {
-      // Kept as FLAC, a quarter of the size; off the hot path, the text is already pasted.
-      Task.detached(priority: .utility) { AudioRetentionSweep.compress(ids: [savedTranscriptID]) }
+      // Deleted with "Don't keep", else kept as FLAC (a quarter of the size); off the hot path, the text is already pasted.
+      Task.detached(priority: .utility) { AudioRetentionSweep.settle(ids: [savedTranscriptID]) }
     }
 
     if captureSent, let fieldBeforePaste {

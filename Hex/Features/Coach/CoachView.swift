@@ -192,6 +192,7 @@ struct CoachView: View {
 
 	private var retentionText: String {
 		let days = store.hexSettings.audioRetentionDays
+		if days == AudioRetention.dontKeep { return "only until the text is pasted" }
 		return days == 0 ? "until you delete them" : "for \(days) days"
 	}
 
