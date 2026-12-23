@@ -1060,3 +1060,11 @@ Alternative: `AUSoundIsolation` run on our own 16 kHz copy, which leaves other a
 | People talking, 5 dB | 22.18% | 46.48% | 107.75% |
 
 **Verdict.** Voice isolation is removed from Notes, which always records the plain microphone; the filter was not adopted. WER through voice processing itself was not measured. Dictation's toggle has the same side effect while its microphone is open.
+
+Full Notes sessions (2026-12-16): Debug build of 2026-12-15, scratch data root, built-in mic and speakers, a quiet 1 kHz tone, level heard by a raw HAL recorder in another process (median before the session → during):
+
+| Session | Before | During |
+|---|---|---|
+| Voice isolation off, microphone | -49.4 dB | -46.3 dB |
+| Voice isolation off, microphone + Mac audio | -46.1 dB | -45.9 dB |
+| Voice isolation on, microphone | -46.0 dB | -92.8 dB (mic goes to 3 channels) |

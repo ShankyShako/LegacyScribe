@@ -373,6 +373,39 @@ The transcript is JSONL with one line per chunk (`{"chunk": n, "text": "…"}`).
 - Reuse `CohereClient` (a second instance, kept loaded for the session). Ollama goes through its native API instead of `RewriteClient` (see Notes above).
 - Put the transcript file logic and the recovery rules in `HexCore`, where unit tests cover them, rather than in the app (`HexCore/Sources/HexCore/Notes/`, `NotesTests`). The app side is `NotesCaptureController`, `NotesClient` (`NotesEngine`), `TranscriptionFeature` and `Features/Notes/`.
 
+## Public release (added 2026-12-22, from the Dec 16 review "Voxa vs LegacyScribe")
+
+1.1.0 ships to the people who already run 1.0.0, under the same signature. The items below stand between it and a release for strangers. Sizes: S ≤ 1 day, M 2–5 days, L 1–3 weeks.
+
+**P0, before a public release**
+1. **Developer ID (S + Apple's wait, $99/yr).** Join the Developer Program under the user's own name (decided 2026-12-22, not Geometry Neuroscience LLC). Check whether team N2D73V734A is already a paid membership; if it is, item 3 shrinks to nothing.
+2. **Notarize (M).** Hardened runtime, `notarytool` submit + staple in `tools/release.sh` (zip and dmg); review the `disable-library-validation` entitlement. Needs item 1.
+3. **Move off team N2D73V734A (S–M).** New pin in `install.sh`, check Sparkle accepts an update signed by the new team (the EdDSA key doesn't change), tell 1.0/1.1 users they'll grant Microphone, Accessibility and Input Monitoring again. Needs item 1.
+4. **Finish 1.1.0 (S).** RC3 checklist including a real call, then push and publish. RC3 has been the installed app since 2026-12-15: dictations and a 54-min Notes session on 2026-12-21 worked, no crash reports.
+5. **CI (M).** HexCore and app tests on a macOS runner for every push; releases built from a clean checkout.
+6. **"Remember what I send" opt-in (S–M).** Off for fresh installs with a plain explanation; a cap on how long the pairs are kept (length to decide).
+7. **Notes consent (M).** A reminder to tell people they're being recorded; voiceprints of other people only after the user says yes ("Recognise this voice" off by default); a lawyer's read on all-party recording and biometric laws (Illinois, Texas, Washington).
+8. **Keep no recordings by default (S–M, added 2026-12-22 by the user).** The Speech Coach stays off and out of sight in a fresh install (it already is: `speechCoachEnabled` off, no sidebar tab until turned on); the user would also accept leaving it out of the official build. Fresh installs keep no dictation audio after the paste, so no voice is played back unasked and recordings can't pile up unseen; keeping recordings (and the Coach, History playback, word timings, redo with another engine) becomes an opt-in. A failed dictation and the Esc Undo window still hold their recording until retried or the offer ends. Reason: some people don't like hearing their own voice and get self-critical, and someone who never learns the feature exists just loses disk space.
+9. **First-run guide (M).** The 3 permissions and the model choice in one flow, the model picked by the Mac's memory (`ModelFit`), with a quick cloud-key path while the local model downloads.
+
+**P1, soon after**
+10. Accessibility of the app itself: VoiceOver labels, full keyboard use, contrast in Settings and the indicator (M).
+11. Third-party and model credits in About; Parakeet's CC-BY-4.0 requires attribution (S).
+12. Opt-in crash reports or a "Save diagnostics" button (M).
+13. Test on 8 and 16 GB M1/M2 Macs (S–M).
+14. Product page on gmango.dev: short video, setup steps, FAQ, where to report bugs (M).
+15. Spoken "new line" and "press enter", snippets, Email and Chat styles (M).
+16. Finish renaming the internal Hex targets and the "LegacyScribe Debug" app (S; with the P1 package split).
+17. Keep the Speech Coach worded as personal feedback, with no medical claims, separate from GHW's clinical work (S).
+
+**P2, later**
+18. Languages beyond English where Parakeet v3 and Whisper support them (L).
+19. Sponsorship or pricing; privacy policy and terms on the product page (S).
+
+Not planned: a Mac App Store build (the app must run unsandboxed to read other apps' text) and a Windows app.
+
+*Open questions:* is 1.1.0 the public release or the last personal build; free, sponsored or paid; a lawyer before launch.
+
 ## Riskiest assumptions → how we verify
 | # | Assumption | Verify | When / fallback |
 |---|---|---|---|
