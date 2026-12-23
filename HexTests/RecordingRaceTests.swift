@@ -10,7 +10,6 @@ import XCTest
 final class RecordingRaceTests: XCTestCase {
   func testNewRecordingCancelsPendingDiscardCleanup() async throws {
     let now = Date(timeIntervalSince1970: 1_234)
-    let activeApp = NSWorkspace.shared.frontmostApplication
     let stopURL = FileManager.default.temporaryDirectory
       .appendingPathComponent("discard-cleanup-\(UUID().uuidString).wav")
     let created = FileManager.default.createFile(
@@ -39,8 +38,6 @@ final class RecordingRaceTests: XCTestCase {
     await store.send(.startRecording) {
       $0.isRecording = true
       $0.recordingStartTime = now
-      $0.sourceAppBundleID = activeApp?.bundleIdentifier
-      $0.sourceAppName = activeApp?.localizedName
     }
     await store.receive(\.microphoneReady)
     await store.send(.discard) {
@@ -53,8 +50,6 @@ final class RecordingRaceTests: XCTestCase {
     await store.send(.startRecording) {
       $0.isRecording = true
       $0.recordingStartTime = now
-      $0.sourceAppBundleID = activeApp?.bundleIdentifier
-      $0.sourceAppName = activeApp?.localizedName
     }
     await store.receive(\.microphoneReady)
 
@@ -164,8 +159,6 @@ final class RecordingRaceTests: XCTestCase {
     await store.send(.startRecording) {
       $0.isRecording = true
       $0.recordingStartTime = now
-      $0.sourceAppBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-      $0.sourceAppName = NSWorkspace.shared.frontmostApplication?.localizedName
     }
     await store.receive(\.microphoneReady)
     await store.send(.stopRecording) {
@@ -205,8 +198,6 @@ final class RecordingRaceTests: XCTestCase {
     await store.send(.startRecording) {
       $0.isRecording = true
       $0.recordingStartTime = now
-      $0.sourceAppBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-      $0.sourceAppName = NSWorkspace.shared.frontmostApplication?.localizedName
     }
     await sleepProbe.waitUntilPending()
     await store.send(.discard) {

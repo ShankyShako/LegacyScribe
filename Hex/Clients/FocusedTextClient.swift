@@ -48,6 +48,13 @@ struct FocusedTextClient {
 	var read: @Sendable () -> FocusedText? = { nil }
 	/// The app in front now (Undo pastes only into the app a dictation was for).
 	var frontmostBundleID: @Sendable () -> String? = { nil }
+	/// The app in front now, with its name: the app a dictation is for.
+	var frontmostApp: @Sendable () -> FrontmostApp? = { nil }
+}
+
+struct FrontmostApp: Equatable, Sendable {
+	var bundleID: String?
+	var name: String?
 }
 
 extension FocusedTextClient: DependencyKey {
@@ -96,10 +103,14 @@ extension FocusedTextClient: DependencyKey {
 			)
 		}, frontmostBundleID: {
 			NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+		}, frontmostApp: {
+			NSWorkspace.shared.frontmostApplication.map {
+				FrontmostApp(bundleID: $0.bundleIdentifier, name: $0.localizedName)
+			}
 		})
 	}
 
-	static var testValue: Self { Self(read: { nil }, frontmostBundleID: { nil }) }
+	static var testValue: Self { Self(read: { nil }, frontmostBundleID: { nil }, frontmostApp: { nil }) }
 }
 
 extension DependencyValues {

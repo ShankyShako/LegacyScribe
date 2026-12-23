@@ -151,7 +151,7 @@ enum NotesTapHarness {
 					$0.soundEffects = sounds
 					$0.notes = notes
 					$0.sleepManagement = SleepManagementClient(preventSleep: { _ in }, allowSleep: {})
-					$0.focusedText = FocusedTextClient(read: { nil }, frontmostBundleID: { nil })
+					$0.focusedText = FocusedTextClient(read: { nil }, frontmostBundleID: { nil }, frontmostApp: { nil })
 				}
 			}
 			await MainActor.run { _ = store.send(.task) }

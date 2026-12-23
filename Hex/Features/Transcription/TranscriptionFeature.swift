@@ -1003,9 +1003,9 @@ private extension TranscriptionFeature {
     let inNotesMode = state.hexSettings.rewriteMode == .notes
     
     // Capture the active application
-    if let activeApp = NSWorkspace.shared.frontmostApplication {
-      state.sourceAppBundleID = activeApp.bundleIdentifier
-      state.sourceAppName = activeApp.localizedName
+    if let activeApp = focusedText.frontmostApp() {
+      state.sourceAppBundleID = activeApp.bundleID
+      state.sourceAppName = activeApp.name
     }
     state.fieldContext = nil
     transcriptionFeatureLogger.notice("Recording started at \(startTime.ISO8601Format())")
